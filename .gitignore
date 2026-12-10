@@ -1,0 +1,15 @@
+# 編譯產物
+*.exe
+*.obj
+*.o
+*.res
+*.pdb
+*.ilk
+*.lib
+*.exp
+# 本機產生 / 含個人資料
+CardDAVConfig.xml
+*.cer
+*.pfx
+nomanifest.specs
+*.bak
