@@ -503,7 +503,8 @@ static void AutoStartSet(bool on) {
 
 // 排程：每日 / 每週（day: 0=週日…6=週六）
 struct Sched { bool on = false; int freq = 0, day = 1, hour = 9, min = 0, task = 0; bool over = false; };   // task: 0 匯出 1 匯入
-static Sched LoadSched() {
+static Sched LoadSched() {   // 排程介面已移除：一律視為未啟用
+    return Sched();
     Sched s; s.on = RegGetDw(L"SchedOn", 0) != 0; s.freq = RegGetDw(L"SchedFreq", 0) ? 1 : 0; s.day = RegGetDw(L"SchedDay", 1) % 7;
     s.hour = RegGetDw(L"SchedHour", 9) % 24; s.min = RegGetDw(L"SchedMin", 0) % 60; s.task = RegGetDw(L"SchedTask", 0) ? 1 : 0; s.over = RegGetDw(L"SchedOver", 0) != 0;
     return s;
@@ -550,7 +551,7 @@ static bool g_mailSetting = false, g_emailAuto = true;
 static bool g_populating = false, g_quit = false, g_startHidden = false, g_trayAdded = false, g_tipShown = false;
 static HFONT g_font, g_fontBig;                       // 全域字型 14px
 static Gdiplus::Bitmap* g_logo = nullptr; static IStream* g_logoStream = nullptr;
-static vector<HWND> g_pg[3];                          // 兩個頁籤的控制項
+static vector<HWND> g_pg[2];                          // 兩個頁籤的控制項
 static std::map<HWND, COLORREF> g_lblColor;           // 標籤文字顏色
 static NOTIFYICONDATAW g_nid;
 static UINT g_msgTaskbar;
@@ -558,7 +559,7 @@ static UINT g_msgTaskbar;
 // 色彩：按鈕依功能、頁籤各自一色、標籤依頁面與用途區分
 static const COLORREF kBlue = RGB(0x1E, 0x6F, 0xD9), kGreen = RGB(0x2E, 0x9E, 0x4F), kOrange = RGB(0xE0, 0x82, 0x1A),
     kRed = RGB(0xC8, 0x3A, 0x3A), kGray = RGB(0x6B, 0x72, 0x80), kPurple = RGB(0x7C, 0x3A, 0xED);
-static const COLORREF kTabCol[3] = { kBlue, kOrange, kGreen };
+static const COLORREF kTabCol[2] = { kGreen, kBlue };
 static const COLORREF kCap0 = RGB(0x1D, 0x4E, 0x89), kHead0 = RGB(0x0F, 0x76, 0x6E), kCap1 = RGB(0x9A, 0x34, 0x12), kCap2 = RGB(0x16, 0x65, 0x34);
 
 static COLORREF Shade(COLORREF x, int k) {
@@ -811,14 +812,14 @@ static HWND Chk(int pg, const wchar_t* t, int x, int y, int w, int id) { return 
 static HWND Cbo(int pg, int x, int y, int w, int id) { return Mk(pg, WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, x, y, w, 300, id); }
 
 static void ShowPage(int i) {
-    for (int p = 0; p < 3; p++) for (HWND h : g_pg[p]) ShowWindow(h, p == i ? SW_SHOW : SW_HIDE);
+    for (int p = 0; p < 2; p++) for (HWND h : g_pg[p]) ShowWindow(h, p == 1 - i ? SW_SHOW : SW_HIDE);   // 頁籤 0=郵件帳號(g_pg[1])、頁籤 1=通訊錄(g_pg[0])
 }
 static void CreateUi() {
     HWND t = Mk(-1, L"STATIC", L"CardDAV 通訊錄：匯出與匯入", 0, 84, 20, 700, 36, ID_TITLE); SendMessageW(t, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
     g_lblColor[t] = kBlue;
     g_tab = Mk(-1, WC_TABCONTROLW, L"", WS_TABSTOP | TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH, 16, 70, 948, 38, ID_TAB);
-    const wchar_t* tn[] = { L"通訊錄", L"排程與自動啟動", L"郵件帳號" };
-    for (int i = 0; i < 3; i++) { TCITEMW ti = {}; ti.mask = TCIF_TEXT; ti.pszText = (LPWSTR)tn[i]; TabCtrl_InsertItem(g_tab, i, &ti); }
+    const wchar_t* tn[] = { L"郵件帳號", L"通訊錄" };
+    for (int i = 0; i < 2; i++) { TCITEMW ti = {}; ti.mask = TCIF_TEXT; ti.pszText = (LPWSTR)tn[i]; TabCtrl_InsertItem(g_tab, i, &ti); }
     TabCtrl_SetItemSize(g_tab, 190, 36);
 
     // 頁籤 0：通訊錄
@@ -835,38 +836,23 @@ static void CreateUi() {
     Btn(0, L"從本機 Thunderbird 讀取", 16, 522, 240, ID_READ); Btn(0, L"匯出成 XML", 264, 522, 160, ID_EXPORT);
     Btn(0, L"載入 XML", 432, 522, 160, ID_LOAD); Btn(0, L"寫入至本機 Thunderbird", 600, 522, 240, ID_WRITE);
 
-    // 頁籤 1：排程
-    Chk(1, L"啟用排程（啟用後按關閉鈕會縮到系統匣繼續待命）", 16, 124, 700, ID_S_ON);
-    Lbl(1, L"頻率", 16, 170, 110, kCap1); { HWND c = Cbo(1, 130, 168, 140, ID_S_FREQ); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"每日"); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"每週"); }
-    Lbl(1, L"星期", 300, 170, 70, kCap1); { HWND c = Cbo(1, 374, 168, 130, ID_S_DAY); for (auto d : kDayName) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)d); }
-    Lbl(1, L"時間", 16, 214, 110, kCap1);
-    { HWND c = Mk(1, DATETIMEPICK_CLASSW, L"", WS_TABSTOP | DTS_TIMEFORMAT | DTS_UPDOWN, 130, 212, 140, 28, ID_S_TIME); DateTime_SetFormat(c, L"HH:mm"); }
-    Lbl(1, L"工作", 16, 258, 110, kCap1);
-    { HWND c = Cbo(1, 130, 256, 620, ID_S_TASK); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"匯出：讀取本機 Thunderbird 存成 CardDAVConfig.xml");
-      SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"匯入：把 CardDAVConfig.xml 寫入 Thunderbird"); }
-    Chk(1, L"匯入時覆寫現有設定（未勾選且目標已有設定時，排程會中止）", 130, 302, 760, ID_S_OVER);
-    Lbl(1, L"下次執行", 16, 348, 110, kCap1); { HWND c = Lbl(1, L"", 130, 348, 700, kPurple, 24, ID_S_NEXT); (void)c; }
-    Btn(1, L"儲存排程", 130, 392, 160, ID_S_SAVE); Btn(1, L"立即執行一次", 298, 392, 180, ID_S_RUN);
-    Chk(1, L"隨 Windows 開機自動啟動（啟動後直接隱藏至系統匣）", 16, 450, 800, ID_S_AUTO);
-    Lbl(1, L"排程使用「通訊錄」頁所選的 Thunderbird 設定檔；要完全結束程式，請在系統匣圖示按右鍵選「離開」。", 16, 494, 940, kGray, 48);
-
-    // 頁籤 2：郵件帳號（POP3 + SMTP）
+    // 頁籤 1：郵件帳號（POP3 + SMTP）
     g_mailSetting = true; MailCfg mc = DefaultMail();
-    Lbl(2, L"使用者名稱", 16, 124, 150, kCap2); { HWND e = Edt(2, 190, 122, 300, ID_M_USER); SetWindowTextW(e, mc.user.c_str()); }
-    Lbl(2, L"電子郵件地址", 16, 164, 150, kCap2); { HWND e = Edt(2, 190, 162, 380, ID_M_MAIL); SetWindowTextW(e, mc.email.c_str()); }
-    Lbl(2, L"收信伺服器（POP3）", 16, 212, 400, kHead0);
-    Lbl(2, L"伺服器名稱", 16, 244, 150, kCap2); { HWND e = Edt(2, 190, 242, 300, ID_M_POPHOST); SetWindowTextW(e, mc.popHost.c_str()); }
-    Lbl(2, L"Port", 510, 244, 50, kCap2); { HWND e = Edt(2, 566, 242, 90, ID_M_POPPORT); SetWindowTextW(e, std::to_wstring(mc.popPort).c_str()); }
-    Lbl(2, L"連線安全性", 16, 284, 150, kCap2); Cbo(2, 190, 282, 160, ID_M_POPSEC);
-    Lbl(2, L"寄信伺服器（SMTP）", 16, 332, 400, kHead0);
-    Lbl(2, L"伺服器名稱", 16, 364, 150, kCap2); { HWND e = Edt(2, 190, 362, 300, ID_M_SMTPHOST); SetWindowTextW(e, mc.smtpHost.c_str()); }
-    Lbl(2, L"Port", 510, 364, 50, kCap2); { HWND e = Edt(2, 566, 362, 90, ID_M_SMTPPORT); SetWindowTextW(e, std::to_wstring(mc.smtpPort).c_str()); }
-    Lbl(2, L"連線安全性", 16, 404, 150, kCap2); Cbo(2, 190, 402, 160, ID_M_SMTPSEC);
+    Lbl(1, L"使用者名稱", 16, 124, 150, kCap2); { HWND e = Edt(1, 190, 122, 300, ID_M_USER); SetWindowTextW(e, mc.user.c_str()); }
+    Lbl(1, L"電子郵件地址", 16, 164, 150, kCap2); { HWND e = Edt(1, 190, 162, 380, ID_M_MAIL); SetWindowTextW(e, mc.email.c_str()); }
+    Lbl(1, L"收信伺服器（POP3）", 16, 212, 400, kHead0);
+    Lbl(1, L"伺服器名稱", 16, 244, 150, kCap2); { HWND e = Edt(1, 190, 242, 300, ID_M_POPHOST); SetWindowTextW(e, mc.popHost.c_str()); }
+    Lbl(1, L"Port", 510, 244, 50, kCap2); { HWND e = Edt(1, 566, 242, 90, ID_M_POPPORT); SetWindowTextW(e, std::to_wstring(mc.popPort).c_str()); }
+    Lbl(1, L"連線安全性", 16, 284, 150, kCap2); Cbo(1, 190, 282, 160, ID_M_POPSEC);
+    Lbl(1, L"寄信伺服器（SMTP）", 16, 332, 400, kHead0);
+    Lbl(1, L"伺服器名稱", 16, 364, 150, kCap2); { HWND e = Edt(1, 190, 362, 300, ID_M_SMTPHOST); SetWindowTextW(e, mc.smtpHost.c_str()); }
+    Lbl(1, L"Port", 510, 364, 50, kCap2); { HWND e = Edt(1, 566, 362, 90, ID_M_SMTPPORT); SetWindowTextW(e, std::to_wstring(mc.smtpPort).c_str()); }
+    Lbl(1, L"連線安全性", 16, 404, 150, kCap2); Cbo(1, 190, 402, 160, ID_M_SMTPSEC);
     for (int id : { ID_M_POPSEC, ID_M_SMTPSEC }) { HWND c = GetDlgItem(g_wnd, id); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"SSL/TLS"); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"STARTTLS"); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"無"); }
     SendDlgItemMessageW(g_wnd, ID_M_POPSEC, CB_SETCURSEL, 0, 0); SendDlgItemMessageW(g_wnd, ID_M_SMTPSEC, CB_SETCURSEL, 1, 0);
-    Lbl(2, L"郵件儲存本機目錄", 16, 452, 170, kCap2); { HWND e = Edt(2, 190, 450, 640, ID_M_DIR, ES_READONLY); SetWindowTextW(e, MailDir(mc.user).c_str()); }
-    Btn(2, L"寫入郵件帳號至 Thunderbird", 190, 500, 280, ID_M_WRITE);
-    Lbl(2, L"驗證方式：普通密碼；密碼不寫入，首次收信時 Thunderbird 會詢問。目錄固定為 D:\\Thunderbird-MailBOX\\WRAP-使用者名稱。", 490, 496, 470, kGray, 48);
+    Lbl(1, L"郵件儲存本機目錄", 16, 452, 170, kCap2); { HWND e = Edt(1, 190, 450, 640, ID_M_DIR, ES_READONLY); SetWindowTextW(e, MailDir(mc.user).c_str()); }
+    Btn(1, L"寫入郵件帳號至 Thunderbird", 190, 500, 280, ID_M_WRITE);
+    Lbl(1, L"驗證方式：普通密碼；密碼不寫入，首次收信時 Thunderbird 會詢問。目錄固定為 D:\\Thunderbird-MailBOX\\WRAP-使用者名稱。", 490, 496, 470, kGray, 48);
     g_mailSetting = false;
 
     Lbl(-1, L"記錄", 16, 566, 100, kHead0);
@@ -881,7 +867,6 @@ static void CreateUi() {
     if (idx < 0 && !profs.empty()) idx = PickDefault(profs);
     if (idx >= 0) SendDlgItemMessageW(g_wnd, ID_PROFILE, CB_SETCURSEL, idx, 0);
     RefreshStatus();
-    SchedToUi(LoadSched());
     ShowPage(0);
     if (Exists(ConfigPath())) LoadXml(ConfigPath(), true);   // 啟動自動載入
 }
@@ -908,12 +893,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         DRAWITEMSTRUCT* d = (DRAWITEMSTRUCT*)l;
         bool down = (d->itemState & ODS_SELECTED) != 0, focus = (d->itemState & ODS_FOCUS) != 0;
         if (d->CtlType == ODT_TAB) {   // 頁籤：每個頁籤一個顏色，選取時實心、未選取時淡色
-            static const wchar_t* names[] = { L"通訊錄", L"排程與自動啟動", L"郵件帳號" };
-            COLORREF c = kTabCol[d->itemID % 3];
+            static const wchar_t* names[] = { L"郵件帳號", L"通訊錄" };
+            COLORREF c = kTabCol[d->itemID % 2];
             HBRUSH br = CreateSolidBrush(down ? c : Shade(c, 95)); FillRect(d->hDC, &d->rcItem, br); DeleteObject(br);
             SetBkMode(d->hDC, TRANSPARENT); SetTextColor(d->hDC, down ? RGB(255, 255, 255) : Shade(c, -70));
             HGDIOBJ of = SelectObject(d->hDC, g_font); RECT r = d->rcItem;
-            DrawTextW(d->hDC, names[d->itemID % 3], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE); SelectObject(d->hDC, of);
+            DrawTextW(d->hDC, names[d->itemID % 2], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE); SelectObject(d->hDC, of);
             return TRUE;
         }
         if (d->CtlType != ODT_BUTTON) break;
