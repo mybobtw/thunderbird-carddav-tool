@@ -25,9 +25,9 @@
 
 ## 命令列
 ```
-CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]
-CardDavTool.exe /export [/profile 設定檔資料夾]
-CardDavTool.exe /tray
+CardDavTool_x64.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]
+CardDavTool_x64.exe /export [/profile 設定檔資料夾]
+CardDavTool_x64.exe /tray
 ```
 結束碼：0 成功、1 參數錯誤、2 XML 無效或無資料、3 找不到 Profile、4 Thunderbird 執行中、5 已有設定且未加 /y、6 寫入失敗。
 

@@ -977,9 +977,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 // ============================ 命令列模式 ============================
-// 用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]
-//       CardDavTool.exe /export [/profile 設定檔資料夾]
-//       CardDavTool.exe /tray     （GUI，啟動後直接隱藏到系統匣）
+// 用法：CardDavTool_x64.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]
+//       CardDavTool_x64.exe /export [/profile 設定檔資料夾]
+//       CardDavTool_x64.exe /tray     （GUI，啟動後直接隱藏到系統匣）
 //   不給 XML 路徑：用 exe 同目錄的 CardDAVConfig.xml；不給 /profile：用 profiles.ini 的預設 Profile
 //   /y：目標已有 CardDAV 時直接覆寫（沿用原識別碼）；不給則中止
 // 結束碼：0 成功 1 參數錯誤 2 XML 無效或無資料 3 找不到 Profile 4 Thunderbird 執行中 5 已有設定且未加 /y 6 寫入失敗
@@ -990,7 +990,7 @@ static void CliOut(const wstring& s) {
     else { string u = WideToUtf8(t); WriteFile(o, u.data(), (DWORD)u.size(), &n, nullptr); }   // 導向檔案/管線時輸出 UTF-8
 }
 static int RunCli(int argc, wchar_t** argv) {
-    const wchar_t* usage = L"用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]  或  /export [/profile 設定檔資料夾]  或  /mail [/user 名稱] [/email 地址] [/profile 設定檔資料夾]";
+    const wchar_t* usage = L"用法：CardDavTool_x64.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]  或  /export [/profile 設定檔資料夾]  或  /mail [/user 名稱] [/email 地址] [/profile 設定檔資料夾]";
     wstring xml, profile, cuser, cemail; bool yes = false, imp = false, exp = false, mail = false;
     for (int i = 1; i < argc; i++) {
         wstring a = argv[i]; size_t k = 0; while (k < a.size() && (a[k] == L'/' || a[k] == L'-')) k++;

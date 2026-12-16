@@ -4,7 +4,7 @@ C++17 + 原生 Win32 小工具：讀取本機 Thunderbird（115 / 128 ESR 以上
 
 ## 功能
 - GUI：讀取、匯出 XML、載入 XML、寫入。
-- CLI：`CardDavTool.exe /import [XML路徑] [/profile 資料夾] [/y]`
+- CLI：`CardDavTool_x64.exe /import [XML路徑] [/profile 資料夾] [/y]`
   - 結束碼：0 成功、1 參數錯誤、2 XML 無效、3 找不到 Profile、4 Thunderbird 執行中、5 已有設定且未加 `/y`、6 寫入失敗。
 - 寫入前自動備份 `prefs.js.yyyyMMddHHmmss.bak`，保留原行尾，輸出無 BOM UTF-8。
 
