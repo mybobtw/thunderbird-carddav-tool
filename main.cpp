@@ -774,16 +774,18 @@ static void CheckEnv(bool popup) {
                                L"%LOCALAPPDATA%\\Programs\\Mozilla Thunderbird\\thunderbird.exe" };
     bool inst = false;
     for (auto c : cands) { wchar_t b[MAX_PATH]; ExpandEnvironmentStringsW(c, b, MAX_PATH); if (Exists(b)) { inst = true; break; } }
-    if (!inst) {
-        HKEY k; if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\thunderbird.exe", 0, KEY_READ, &k) == ERROR_SUCCESS) { inst = true; RegCloseKey(k); }
+    if (!inst) {   // 登錄檔 App Paths（系統 / 目前使用者 / 32 位元檢視）
+        const wchar_t* ap = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\thunderbird.exe";
+        struct { HKEY r; REGSAM v; } ks[] = { { HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY }, { HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY }, { HKEY_CURRENT_USER, 0 } };
+        for (auto& e : ks) { HKEY k; if (RegOpenKeyExW(e.r, ap, 0, KEY_READ | e.v, &k) == ERROR_SUCCESS) { inst = true; RegCloseKey(k); break; } }
     }
     bool prof = !FindProfiles().empty();
     if (inst && prof) { Log(L"環境檢查：通過（已找到 Thunderbird 與 Profile）。"); return; }
     const wchar_t* cmd = L"winget install --id Mozilla.Thunderbird -e";
     wstring m;
     if (!inst) m += L"• 找不到 Thunderbird 程式。\n  安裝指令：" + wstring(cmd) + L"\n\n";
-    if (!prof) m += L"• 尚未產生 Thunderbird Profile（找不到 prefs.js）。\n  請先手動執行 Thunderbird 一次（出現主視窗後關閉），否則無法匯入所需參數。\n";
-    Log(L"環境檢查：缺少必要元件，詳見提示。" + wstring(!inst ? L" 安裝指令：" : L"") + (!inst ? cmd : L""));
+    if (!prof) m += wstring(L"• 尚未產生 Thunderbird Profile（找不到 prefs.js）。\n  ") + (inst ? L"請先手動執行 Thunderbird 一次（出現主視窗後關閉），否則無法匯入所需參數。\n" : L"安裝後請先手動執行 Thunderbird 一次（出現主視窗後關閉），才會產生 Profile，否則無法匯入所需參數。\n");
+    Log(wstring(L"環境檢查：") + (!inst ? L"未安裝 Thunderbird（安裝指令：" + wstring(cmd) + L"）。" : L"") + (!prof ? L"尚無 Profile，請先手動執行 Thunderbird 一次。" : L""));
     if (!popup) return;
     MessageBoxW(g_wnd, m.c_str(), L"環境檢查", MB_OK | MB_ICONWARNING);
     if (!inst && MessageBoxW(g_wnd, L"是否把安裝指令複製到剪貼簿？", L"環境檢查", MB_YESNO | MB_ICONQUESTION) == IDYES) CopyToClipboard(cmd);
