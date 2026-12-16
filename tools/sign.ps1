@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($SelfSigned) {
-  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=WRAP CardDAV Tool' -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(3)
+  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=CardDAV Tool' -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(3)
   $cer = Join-Path (Split-Path $Exe) 'CardDavTool-signing.cer'
   Export-Certificate -Cert $cert -FilePath $cer | Out-Null
   Write-Host "已匯出公開憑證（交給 ApexOne/AD 管理員信任）：$cer"

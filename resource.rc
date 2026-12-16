@@ -20,7 +20,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName",      "WRAP\0"
+      VALUE "CompanyName",      "CardDAV Tool\0"
       VALUE "FileDescription",  "Thunderbird CardDAV export/import tool\0"
       VALUE "FileVersion",      APP_VERSION "\0"
       VALUE "InternalName",     "CardDavTool_x64\0"
