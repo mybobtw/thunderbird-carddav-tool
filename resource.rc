@@ -2,13 +2,13 @@
 #include <winver.h>
 
 IDI_ICON1 ICON    "Assets\\app.ico"
-IDB_LOGO  RCDATA  "Assets\\WRAP-logo.png"
+IDB_LOGO  RCDATA  "Assets\\logo.png"
 
 #ifdef USE_RC_MANIFEST
 1 24 "app.manifest"
 #endif
 
-/* 檔案屬性 > 詳細資料：版本資訊（非數位簽章，但讓檔案有明確來源描述） */
+/* ???? > ???????????????????????????? */
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 1,0,0,0
  PRODUCTVERSION 1,0,0,0

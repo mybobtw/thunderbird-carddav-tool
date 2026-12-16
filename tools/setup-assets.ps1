@@ -1,10 +1,19 @@
-# Copy logo into Assets and convert to multi-size app.ico (PNG-embedded entries)
+# Render Assets\logo.svg to Assets\logo.png (Edge headless, transparent) and build Assets\app.ico
+param([string]$Svg = (Join-Path $PSScriptRoot '..\Assets\logo.svg'))
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$src = 'D:\AI-Prg\WRAP-logo.png'
 $assets = Join-Path $PSScriptRoot '..\Assets'
-New-Item -ItemType Directory -Force $assets | Out-Null
-Copy-Item $src (Join-Path $assets 'WRAP-logo.png') -Force
-$img = [System.Drawing.Image]::FromFile($src)
+$png = Join-Path $assets 'logo.png'
+$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+if (-not (Test-Path $edge)) { throw 'msedge.exe not found; render logo.svg to Assets\logo.png manually' }
+$svgFull = (Resolve-Path $Svg).Path.Replace('\','/')
+$html = Join-Path $env:TEMP 'logo-render.html'
+"<html><body style='margin:0;background:transparent'><img src='file:///$svgFull' width='512' height='512'></body></html>" | Set-Content $html -Encoding utf8
+Remove-Item $png -ErrorAction SilentlyContinue
+& $edge --headless=new --disable-gpu --hide-scrollbars --default-background-color=00000000 --window-size=512,512 --screenshot="$png" "file:///$($html.Replace('\','/'))" | Out-Null
+Start-Sleep 2
+if (-not (Test-Path $png)) { throw 'render failed' }
+$img = [System.Drawing.Image]::FromFile($png)
 $sizes = 16,32,48,64,128,256
 $ms = New-Object System.IO.MemoryStream
 $bw = New-Object System.IO.BinaryWriter($ms)
@@ -14,9 +23,7 @@ foreach ($s in $sizes) {
   $bmp = New-Object System.Drawing.Bitmap $s,$s,([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.InterpolationMode = 'HighQualityBicubic'; $g.Clear([System.Drawing.Color]::Transparent)
-  $r = [Math]::Min($s/$img.Width, $s/$img.Height)
-  $w = [int]($img.Width*$r); $h = [int]($img.Height*$r)
-  $g.DrawImage($img, [int](($s-$w)/2), [int](($s-$h)/2), $w, $h); $g.Dispose()
+  $g.DrawImage($img, 0, 0, $s, $s); $g.Dispose()
   $p = New-Object System.IO.MemoryStream
   $bmp.Save($p, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
   $pngs += ,($p.ToArray())

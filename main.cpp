@@ -468,7 +468,7 @@ static HWND Mk(const wchar_t* cls, const wchar_t* txt, DWORD st, int x, int y, i
 #define EDT(x, y, w, id, extra) Mk(WC_EDITW, L"", WS_TABSTOP | ES_AUTOHSCROLL | extra, x, y, w, 24, id, WS_EX_CLIENTEDGE)
 
 static void CreateUi() {
-    HWND t = Mk(L"STATIC", L"CardDAV 通訊錄：匯出與匯入", 0, 190, 22, 500, 30, ID_TITLE); SendMessageW(t, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
+    HWND t = Mk(L"STATIC", L"CardDAV 通訊錄：匯出與匯入", 0, 84, 22, 500, 30, ID_TITLE); SendMessageW(t, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
     LBL(L"Thunderbird 設定檔", 16, 76, 120);
     Mk(WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 140, 76, 600, 300, ID_PROFILE);
     BTN(L"瀏覽資料夾…", 750, 75, 94, ID_BROWSE);
@@ -501,7 +501,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
         if (g_logo) {
             Gdiplus::Graphics g(dc); g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            float bw = (float)g_logo->GetWidth(), bh = (float)g_logo->GetHeight(), s = min(160.f / bw, 56.f / bh);
+            float bw = (float)g_logo->GetWidth(), bh = (float)g_logo->GetHeight(), s = min(56.f / bw, 56.f / bh);
             g.DrawImage(g_logo, 16.f, 8.f, bw * s, bh * s);   // 等比縮放
         }
         EndPaint(h, &ps); return 0;
