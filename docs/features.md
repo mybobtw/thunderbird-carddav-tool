@@ -5,6 +5,13 @@
 - 頁籤一「通訊錄」：讀取本機 Thunderbird CardDAV、匯出/載入 XML、寫入本機（寫入前備份 prefs.js）。
 - 頁籤二「排程與自動啟動」：每日/每週指定時間自動執行「匯出」或「匯入」；可勾選匯入時覆寫。
 
+## 郵件帳號（頁籤三）
+- 使用者名稱預設為 Windows 登入帳號；電子郵件預設 `<使用者>@<POP 主機去掉第一層>`（可改）。
+- 預設 POP3：`ms.wra.gov.tw` 995 SSL/TLS；SMTP：`ms.wra.gov.tw` 587 STARTTLS；驗證：普通密碼。伺服器、Port、安全性可改。
+- 郵件儲存目錄固定為 `D:\Thunderbird-MailBOX\WRAP-<使用者名稱>`（不存在會建立）；mbox 儲存、保留於伺服器 3 天、每 10 分鐘檢查。
+- 同主機+同帳號重複寫入只會更新，不會新增重複帳號。不寫入密碼。
+- 需先手動執行 Thunderbird 一次產生 Profile；啟動時及寫入時若沒有 Profile 會提醒。
+
 ## 系統匣與自動啟動
 - 排程啟用時，按視窗關閉鈕會縮到系統匣繼續待命；系統匣右鍵選單：顯示視窗 / 立即執行排程工作 / 離開。
 - 「隨 Windows 開機自動啟動」寫入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，啟動參數 `/tray`，啟動後直接隱藏。

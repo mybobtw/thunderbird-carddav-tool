@@ -306,6 +306,106 @@ static wstring ApplyBooks(const wstring& profile, const vector<Book>& books, wst
     return L"";
 }
 
+// ============================ 郵件帳號（POP3 + SMTP）============================
+// 連線安全性代碼：3=SSL/TLS 2=STARTTLS 0=無（POP socketType 與 SMTP try_ssl 共用此編碼）
+struct MailCfg {
+    wstring user, email, popHost = L"ms.wra.gov.tw", smtpHost = L"ms.wra.gov.tw";
+    int popPort = 995, popSec = 3, smtpPort = 587, smtpSec = 2;
+};
+static const wchar_t* kNoProfileMsg = L"找不到 Thunderbird 設定檔（尚無 prefs.js）。\n請先手動執行 Thunderbird 一次（出現主視窗後關閉），讓它產生 Profile，再使用本程式匯入參數。";
+static wstring WinUserName() { wchar_t b[256]; DWORD n = 256; return GetUserNameW(b, &n) ? wstring(b) : wstring(); }
+static wstring MailDir(const wstring& user) { return L"D:\\Thunderbird-MailBOX\\WRAP-" + user; }
+static wstring MailDomain(const wstring& host) { size_t d = host.find(L'.'); return d == wstring::npos ? host : host.substr(d + 1); }
+static MailCfg DefaultMail() { MailCfg c; c.user = WinUserName(); c.email = c.user + L"@" + MailDomain(c.popHost); return c; }
+
+static wstring ApplyMail(const wstring& profile, const MailCfg& c, wstring& bak) {
+    wstring dir = MailDir(c.user);
+    int dr = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    if (dr != ERROR_SUCCESS && dr != ERROR_ALREADY_EXISTS && dr != ERROR_FILE_EXISTS) return L"無法建立郵件目錄（D: 槽是否存在？）：" + dir;
+    vector<wstring> lines; if (!LoadPrefs(profile, lines)) return L"無法讀取 prefs.js";
+    bool crlf = false; { string rawp; if (ReadAll(profile + L"\\prefs.js", rawp)) crlf = rawp.find("\r\n") != string::npos; }
+    SYSTEMTIME t; GetLocalTime(&t); wchar_t ts[32];
+    _snwprintf(ts, 32, L"%04d%02d%02d%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    wstring path = profile + L"\\prefs.js"; bak = path + L"." + ts + L".bak";
+    if (!CopyFileW(path.c_str(), bak.c_str(), TRUE)) return L"備份失敗（備份檔已存在或無權限）";
+
+    auto idxOf = [&](const wstring& key) -> int {
+        for (size_t i = 0; i < lines.size(); i++) { wstring k, r; if (ParsePref(lines[i], k, r) && k == key) return (int)i; }
+        return -1;
+    };
+    auto get = [&](const wstring& key) -> wstring { int i = idxOf(key); if (i < 0) return L""; wstring k, r; ParsePref(lines[i], k, r); return Unquote(r); };
+    auto set = [&](const wstring& key, const wstring& raw) {
+        wstring nl = L"user_pref(\"" + key + L"\", " + raw + L");"; int i = idxOf(key);
+        if (i >= 0) lines[i] = nl; else lines.push_back(nl);
+    };
+    auto S = [](const wstring& s) { return Quote(s); };
+    auto N = [](int n) { return std::to_wstring(n); };
+    // 取出 prefix<id>.<rest> 形式的所有 id（去重）
+    auto ids = [&](const wstring& prefix) {
+        vector<wstring> r;
+        for (auto& l : lines) {
+            wstring k, v; if (!ParsePref(l, k, v) || k.compare(0, prefix.size(), prefix) != 0) continue;
+            wstring rest = k.substr(prefix.size()); size_t d = rest.find(L'.'); if (d == wstring::npos) continue;
+            wstring id = rest.substr(0, d); if (std::find(r.begin(), r.end(), id) == r.end()) r.push_back(id);
+        }
+        return r;
+    };
+    auto nextId = [&](const wstring& prefix, const wstring& stem) {   // stem 後接數字，取最大值 +1
+        int mx = 0; for (auto& id : ids(prefix)) if (id.compare(0, stem.size(), stem) == 0) mx = max(mx, _wtoi(id.c_str() + stem.size()));
+        return stem + std::to_wstring(mx + 1);
+    };
+    auto addList = [&](const wstring& key, const wstring& id) {
+        wstring cur = get(key), out; bool has = false; size_t i = 0;
+        while (i <= cur.size()) { size_t e = cur.find(L',', i); if (e == wstring::npos) e = cur.size(); wstring tk = cur.substr(i, e - i);
+            if (!tk.empty()) { if (tk == id) has = true; out += (out.empty() ? L"" : L",") + tk; } i = e + 1; }
+        if (!has) out += (out.empty() ? L"" : L",") + id;
+        set(key, S(out));
+    };
+
+    // --- 收信伺服器：同主機+同帳號就更新，否則新增 ---
+    wstring sid;
+    for (auto& id : ids(L"mail.server.")) {
+        wstring p = L"mail.server." + id + L".";
+        if (get(p + L"type") == L"pop3" && _wcsicmp(get(p + L"hostname").c_str(), c.popHost.c_str()) == 0 && _wcsicmp(get(p + L"userName").c_str(), c.user.c_str()) == 0) { sid = id; break; }
+    }
+    if (sid.empty()) sid = nextId(L"mail.server.", L"server");
+    wstring aid, iid;
+    for (auto& id : ids(L"mail.account.")) if (get(L"mail.account." + id + L".server") == sid) { aid = id; wstring il = get(L"mail.account." + id + L".identities"); iid = il.substr(0, il.find(L',')); break; }
+    if (aid.empty()) aid = nextId(L"mail.account.", L"account");
+    if (iid.empty()) iid = nextId(L"mail.identity.", L"id");
+    // --- 寄信伺服器 ---
+    wstring smid;
+    for (auto& id : ids(L"mail.smtpserver.")) {
+        wstring p = L"mail.smtpserver." + id + L".";
+        if (_wcsicmp(get(p + L"hostname").c_str(), c.smtpHost.c_str()) == 0 && _wcsicmp(get(p + L"username").c_str(), c.user.c_str()) == 0) { smid = id; break; }
+    }
+    if (smid.empty()) smid = nextId(L"mail.smtpserver.", L"smtp");
+
+    wstring sp = L"mail.server." + sid + L".";
+    set(sp + L"type", S(L"pop3")); set(sp + L"hostname", S(c.popHost)); set(sp + L"port", N(c.popPort)); set(sp + L"userName", S(c.user));
+    set(sp + L"name", S(c.email)); set(sp + L"socketType", N(c.popSec)); set(sp + L"authMethod", L"3");   // 3=普通密碼
+    set(sp + L"directory", S(dir));
+    set(sp + L"storeContractID", S(L"@mozilla.org/msgstore/berkeleystore;1"));   // mbox
+    set(sp + L"login_at_startup", L"true"); set(sp + L"check_new_mail", L"true"); set(sp + L"check_time", L"10");
+    set(sp + L"download_on_biff", L"true");
+    set(sp + L"leave_on_server", L"true"); set(sp + L"delete_by_age_from_server", L"true");
+    set(sp + L"num_days_to_leave_on_server", L"3"); set(sp + L"delete_mail_left_on_server", L"false");
+    wstring ap = L"mail.account." + aid + L".";
+    set(ap + L"server", S(sid)); set(ap + L"identities", S(iid));
+    wstring ip = L"mail.identity." + iid + L".";
+    set(ip + L"fullName", S(c.user)); set(ip + L"useremail", S(c.email)); set(ip + L"smtpServer", S(smid)); set(ip + L"valid", L"true");
+    wstring mp = L"mail.smtpserver." + smid + L".";
+    set(mp + L"hostname", S(c.smtpHost)); set(mp + L"port", N(c.smtpPort)); set(mp + L"try_ssl", N(c.smtpSec));
+    set(mp + L"auth_method", L"3"); set(mp + L"username", S(c.user)); set(mp + L"description", S(L""));
+    addList(L"mail.accountmanager.accounts", aid);
+    addList(L"mail.smtpservers", smid);
+    if (idxOf(L"mail.accountmanager.defaultaccount") < 0) set(L"mail.accountmanager.defaultaccount", S(aid));
+    if (idxOf(L"mail.smtp.defaultserver") < 0) set(L"mail.smtp.defaultserver", S(smid));
+
+    wstring all; for (auto& l : lines) all += l + (crlf ? L"\r\n" : L"\n");
+    if (!WriteAll(path, WideToUtf8(all))) return L"寫入 prefs.js 失敗";
+    return L"";
+}
 
 // ============================ 共用工作（GUI / CLI / 排程共用）============================
 static wstring BooksToXml(const vector<Book>& v) {
@@ -343,7 +443,7 @@ static int TaskImport(wstring xml, wstring profile, bool overwrite, wstring& msg
     if (profile.empty()) profile = DefaultProfile();
     while (!profile.empty() && profile.back() == L'\\') profile.pop_back();
     vector<wstring> lines;
-    if (profile.empty() || !LoadPrefs(profile, lines)) { msg = L"找不到 Thunderbird 設定檔（prefs.js）：" + profile; return 3; }
+    if (profile.empty() || !LoadPrefs(profile, lines)) { msg = L"找不到 Thunderbird Profile（prefs.js）：" + profile + L"。請先手動執行 Thunderbird 一次以產生 Profile。"; return 3; }
     if (TbRunning()) { msg = L"thunderbird.exe 正在執行，請先關閉。"; return 4; }
     auto ex = ParseCardDav(lines);
     if (!ex.empty() && !overwrite) {
@@ -433,7 +533,8 @@ static wstring NextRunText(const Sched& s) {
 enum {
     ID_TAB = 1001, ID_PROFILE, ID_BROWSE, ID_STATUS, ID_LIST,
     ID_READ, ID_EXPORT, ID_LOAD, ID_WRITE, ID_LOG, ID_TITLE,
-    ID_S_ON, ID_S_FREQ, ID_S_DAY, ID_S_TIME, ID_S_TASK, ID_S_OVER, ID_S_NEXT, ID_S_SAVE, ID_S_RUN, ID_S_AUTO
+    ID_S_ON, ID_S_FREQ, ID_S_DAY, ID_S_TIME, ID_S_TASK, ID_S_OVER, ID_S_NEXT, ID_S_SAVE, ID_S_RUN, ID_S_AUTO,
+    ID_M_USER, ID_M_MAIL, ID_M_POPHOST, ID_M_POPPORT, ID_M_POPSEC, ID_M_SMTPHOST, ID_M_SMTPPORT, ID_M_SMTPSEC, ID_M_DIR, ID_M_WRITE
 };
 #define WM_TRAY (WM_APP + 1)
 #define WM_SHOWMAIN (WM_APP + 2)
@@ -445,10 +546,11 @@ static const wchar_t* kWndClass = L"CardDavToolWnd";
 
 static HINSTANCE g_inst; static HWND g_wnd, g_list, g_tab;
 static vector<Book> g_books;
+static bool g_mailSetting = false, g_emailAuto = true;
 static bool g_populating = false, g_quit = false, g_startHidden = false, g_trayAdded = false, g_tipShown = false;
 static HFONT g_font, g_fontBig;                       // 全域字型 14px
 static Gdiplus::Bitmap* g_logo = nullptr; static IStream* g_logoStream = nullptr;
-static vector<HWND> g_pg[2];                          // 兩個頁籤的控制項
+static vector<HWND> g_pg[3];                          // 兩個頁籤的控制項
 static std::map<HWND, COLORREF> g_lblColor;           // 標籤文字顏色
 static NOTIFYICONDATAW g_nid;
 static UINT g_msgTaskbar;
@@ -456,8 +558,8 @@ static UINT g_msgTaskbar;
 // 色彩：按鈕依功能、頁籤各自一色、標籤依頁面與用途區分
 static const COLORREF kBlue = RGB(0x1E, 0x6F, 0xD9), kGreen = RGB(0x2E, 0x9E, 0x4F), kOrange = RGB(0xE0, 0x82, 0x1A),
     kRed = RGB(0xC8, 0x3A, 0x3A), kGray = RGB(0x6B, 0x72, 0x80), kPurple = RGB(0x7C, 0x3A, 0xED);
-static const COLORREF kTabCol[2] = { kBlue, kOrange };
-static const COLORREF kCap0 = RGB(0x1D, 0x4E, 0x89), kHead0 = RGB(0x0F, 0x76, 0x6E), kCap1 = RGB(0x9A, 0x34, 0x12);
+static const COLORREF kTabCol[3] = { kBlue, kOrange, kGreen };
+static const COLORREF kCap0 = RGB(0x1D, 0x4E, 0x89), kHead0 = RGB(0x0F, 0x76, 0x6E), kCap1 = RGB(0x9A, 0x34, 0x12), kCap2 = RGB(0x16, 0x65, 0x34);
 
 static COLORREF Shade(COLORREF x, int k) {
     return RGB(max(0, min(255, (int)GetRValue(x) + k)), max(0, min(255, (int)GetGValue(x) + k)), max(0, min(255, (int)GetBValue(x) + k)));
@@ -555,7 +657,7 @@ static void ActionLoad() {
 }
 static void ActionRead() {
     vector<wstring> lines; wstring p = CurProfile();
-    if (p.empty() || !LoadPrefs(p, lines)) { Warn(L"找不到 prefs.js，請選擇設定檔"); return; }
+    if (p.empty() || !LoadPrefs(p, lines)) { Warn(kNoProfileMsg); return; }
     auto ex = ParseCardDav(lines);
     if (ex.empty()) { Log(L"此設定檔沒有 CardDAV。"); return; }
     g_books.clear(); for (auto& e : ex) g_books.push_back(e.b);
@@ -564,7 +666,7 @@ static void ActionRead() {
 static void ActionWrite() {
     auto v = Checked(); if (!Validate(v)) return;
     wstring p = CurProfile(); vector<wstring> lines;
-    if (p.empty() || !LoadPrefs(p, lines)) { Warn(L"設定檔路徑無效（找不到 prefs.js）"); return; }
+    if (p.empty() || !LoadPrefs(p, lines)) { Warn(kNoProfileMsg); return; }
     if (TbRunning()) { MessageBoxW(g_wnd, L"偵測到 thunderbird.exe 正在執行。請先關閉 Thunderbird 再寫入。", L"Thunderbird 執行中", MB_OK | MB_ICONSTOP); return; }
     auto ex = ParseCardDav(lines);
     if (!ex.empty()) {
@@ -577,6 +679,25 @@ static void ActionWrite() {
     if (!err.empty()) { Log(L"寫入失敗：" + err); return; }
     Log(L"已備份：" + bak); Log(L"已寫入 " + std::to_wstring(v.size()) + L" 筆。開啟 Thunderbird 後於首次同步輸入密碼。");
     RefreshStatus();
+}
+static int ComboSec(int id) { int i = (int)SendDlgItemMessageW(g_wnd, id, CB_GETCURSEL, 0, 0); return i == 1 ? 2 : i == 2 ? 0 : 3; }
+static void UpdateMailDerived() {
+    g_mailSetting = true;
+    wstring u = GetText(ID_M_USER); SetText(ID_M_DIR, MailDir(u));
+    if (g_emailAuto) SetText(ID_M_MAIL, u + L"@" + MailDomain(GetText(ID_M_POPHOST)));
+    g_mailSetting = false;
+}
+static void ActionMail() {
+    MailCfg c; c.user = GetText(ID_M_USER); c.email = GetText(ID_M_MAIL);
+    c.popHost = GetText(ID_M_POPHOST); c.popPort = _wtoi(GetText(ID_M_POPPORT).c_str()); c.popSec = ComboSec(ID_M_POPSEC);
+    c.smtpHost = GetText(ID_M_SMTPHOST); c.smtpPort = _wtoi(GetText(ID_M_SMTPPORT).c_str()); c.smtpSec = ComboSec(ID_M_SMTPSEC);
+    if (c.user.empty() || c.email.find(L'@') == wstring::npos || c.popHost.empty() || c.smtpHost.empty() || c.popPort <= 0 || c.smtpPort <= 0) { Warn(L"請填妥使用者名稱、電子郵件地址（含 @）、伺服器名稱與 Port"); return; }
+    wstring p = CurProfile(); vector<wstring> lines;
+    if (p.empty() || !LoadPrefs(p, lines)) { Warn(kNoProfileMsg); return; }
+    if (TbRunning()) { MessageBoxW(g_wnd, L"偵測到 thunderbird.exe 正在執行。請先關閉 Thunderbird 再寫入。", L"Thunderbird 執行中", MB_OK | MB_ICONSTOP); return; }
+    wstring bak, err = ApplyMail(p, c, bak);
+    if (!err.empty()) { Log(L"郵件帳號寫入失敗：" + err); return; }
+    Log(L"已備份：" + bak); Log(L"已寫入郵件帳號 " + c.email + L"；郵件目錄 " + MailDir(c.user) + L"。開啟 Thunderbird 後首次收信輸入密碼。");
 }
 static void ActionBrowse() {
     BROWSEINFOW bi = {}; bi.hwndOwner = g_wnd; bi.lpszTitle = L"選擇 Thunderbird 設定檔資料夾（含 prefs.js）"; bi.ulFlags = BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS;
@@ -655,12 +776,12 @@ static void CheckEnv(bool popup) {
     if (!inst) {
         HKEY k; if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\thunderbird.exe", 0, KEY_READ, &k) == ERROR_SUCCESS) { inst = true; RegCloseKey(k); }
     }
-    bool prof = Exists(TbRoot() + L"\\Profiles");
-    if (inst && prof) { Log(L"環境檢查：通過（已找到 Thunderbird 與設定檔資料夾）。"); return; }
+    bool prof = !FindProfiles().empty();
+    if (inst && prof) { Log(L"環境檢查：通過（已找到 Thunderbird 與 Profile）。"); return; }
     const wchar_t* cmd = L"winget install --id Mozilla.Thunderbird -e";
     wstring m;
     if (!inst) m += L"• 找不到 Thunderbird 程式。\n  安裝指令：" + wstring(cmd) + L"\n\n";
-    if (!prof) m += L"• 找不到設定檔資料夾（%APPDATA%\\Thunderbird\\Profiles）。\n  請先啟動 Thunderbird 一次以建立設定檔，或用「瀏覽資料夾」指定。\n";
+    if (!prof) m += L"• 尚未產生 Thunderbird Profile（找不到 prefs.js）。\n  請先手動執行 Thunderbird 一次（出現主視窗後關閉），否則無法匯入所需參數。\n";
     Log(L"環境檢查：缺少必要元件，詳見提示。" + wstring(!inst ? L" 安裝指令：" : L"") + (!inst ? cmd : L""));
     if (!popup) return;
     MessageBoxW(g_wnd, m.c_str(), L"環境檢查", MB_OK | MB_ICONWARNING);
@@ -690,15 +811,15 @@ static HWND Chk(int pg, const wchar_t* t, int x, int y, int w, int id) { return 
 static HWND Cbo(int pg, int x, int y, int w, int id) { return Mk(pg, WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, x, y, w, 300, id); }
 
 static void ShowPage(int i) {
-    for (int p = 0; p < 2; p++) for (HWND h : g_pg[p]) ShowWindow(h, p == i ? SW_SHOW : SW_HIDE);
+    for (int p = 0; p < 3; p++) for (HWND h : g_pg[p]) ShowWindow(h, p == i ? SW_SHOW : SW_HIDE);
 }
 static void CreateUi() {
     HWND t = Mk(-1, L"STATIC", L"CardDAV 通訊錄：匯出與匯入", 0, 84, 20, 700, 36, ID_TITLE); SendMessageW(t, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
     g_lblColor[t] = kBlue;
     g_tab = Mk(-1, WC_TABCONTROLW, L"", WS_TABSTOP | TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH, 16, 70, 948, 38, ID_TAB);
-    const wchar_t* tn[] = { L"通訊錄", L"排程與自動啟動" };
-    for (int i = 0; i < 2; i++) { TCITEMW ti = {}; ti.mask = TCIF_TEXT; ti.pszText = (LPWSTR)tn[i]; TabCtrl_InsertItem(g_tab, i, &ti); }
-    TabCtrl_SetItemSize(g_tab, 200, 36);
+    const wchar_t* tn[] = { L"通訊錄", L"排程與自動啟動", L"郵件帳號" };
+    for (int i = 0; i < 3; i++) { TCITEMW ti = {}; ti.mask = TCIF_TEXT; ti.pszText = (LPWSTR)tn[i]; TabCtrl_InsertItem(g_tab, i, &ti); }
+    TabCtrl_SetItemSize(g_tab, 190, 36);
 
     // 頁籤 0：通訊錄
     Lbl(0, L"Thunderbird 設定檔", 16, 122, 170, kCap0);
@@ -728,6 +849,25 @@ static void CreateUi() {
     Btn(1, L"儲存排程", 130, 392, 160, ID_S_SAVE); Btn(1, L"立即執行一次", 298, 392, 180, ID_S_RUN);
     Chk(1, L"隨 Windows 開機自動啟動（啟動後直接隱藏至系統匣）", 16, 450, 800, ID_S_AUTO);
     Lbl(1, L"排程使用「通訊錄」頁所選的 Thunderbird 設定檔；要完全結束程式，請在系統匣圖示按右鍵選「離開」。", 16, 494, 940, kGray, 48);
+
+    // 頁籤 2：郵件帳號（POP3 + SMTP）
+    g_mailSetting = true; MailCfg mc = DefaultMail();
+    Lbl(2, L"使用者名稱", 16, 124, 150, kCap2); { HWND e = Edt(2, 190, 122, 300, ID_M_USER); SetWindowTextW(e, mc.user.c_str()); }
+    Lbl(2, L"電子郵件地址", 16, 164, 150, kCap2); { HWND e = Edt(2, 190, 162, 380, ID_M_MAIL); SetWindowTextW(e, mc.email.c_str()); }
+    Lbl(2, L"收信伺服器（POP3）", 16, 212, 400, kHead0);
+    Lbl(2, L"伺服器名稱", 16, 244, 150, kCap2); { HWND e = Edt(2, 190, 242, 300, ID_M_POPHOST); SetWindowTextW(e, mc.popHost.c_str()); }
+    Lbl(2, L"Port", 510, 244, 50, kCap2); { HWND e = Edt(2, 566, 242, 90, ID_M_POPPORT); SetWindowTextW(e, std::to_wstring(mc.popPort).c_str()); }
+    Lbl(2, L"連線安全性", 16, 284, 150, kCap2); Cbo(2, 190, 282, 160, ID_M_POPSEC);
+    Lbl(2, L"寄信伺服器（SMTP）", 16, 332, 400, kHead0);
+    Lbl(2, L"伺服器名稱", 16, 364, 150, kCap2); { HWND e = Edt(2, 190, 362, 300, ID_M_SMTPHOST); SetWindowTextW(e, mc.smtpHost.c_str()); }
+    Lbl(2, L"Port", 510, 364, 50, kCap2); { HWND e = Edt(2, 566, 362, 90, ID_M_SMTPPORT); SetWindowTextW(e, std::to_wstring(mc.smtpPort).c_str()); }
+    Lbl(2, L"連線安全性", 16, 404, 150, kCap2); Cbo(2, 190, 402, 160, ID_M_SMTPSEC);
+    for (int id : { ID_M_POPSEC, ID_M_SMTPSEC }) { HWND c = GetDlgItem(g_wnd, id); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"SSL/TLS"); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"STARTTLS"); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"無"); }
+    SendDlgItemMessageW(g_wnd, ID_M_POPSEC, CB_SETCURSEL, 0, 0); SendDlgItemMessageW(g_wnd, ID_M_SMTPSEC, CB_SETCURSEL, 1, 0);
+    Lbl(2, L"郵件儲存本機目錄", 16, 452, 170, kCap2); { HWND e = Edt(2, 190, 450, 640, ID_M_DIR, ES_READONLY); SetWindowTextW(e, MailDir(mc.user).c_str()); }
+    Btn(2, L"寫入郵件帳號至 Thunderbird", 190, 500, 280, ID_M_WRITE);
+    Lbl(2, L"驗證方式：普通密碼；密碼不寫入，首次收信時 Thunderbird 會詢問。目錄固定為 D:\\Thunderbird-MailBOX\\WRAP-使用者名稱。", 490, 496, 470, kGray, 48);
+    g_mailSetting = false;
 
     Lbl(-1, L"記錄", 16, 566, 100, kHead0);
     Mk(-1, WC_EDITW, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 16, 594, 948, 186, ID_LOG, WS_EX_CLIENTEDGE);
@@ -768,12 +908,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         DRAWITEMSTRUCT* d = (DRAWITEMSTRUCT*)l;
         bool down = (d->itemState & ODS_SELECTED) != 0, focus = (d->itemState & ODS_FOCUS) != 0;
         if (d->CtlType == ODT_TAB) {   // 頁籤：每個頁籤一個顏色，選取時實心、未選取時淡色
-            static const wchar_t* names[] = { L"通訊錄", L"排程與自動啟動" };
-            COLORREF c = kTabCol[d->itemID % 2];
+            static const wchar_t* names[] = { L"通訊錄", L"排程與自動啟動", L"郵件帳號" };
+            COLORREF c = kTabCol[d->itemID % 3];
             HBRUSH br = CreateSolidBrush(down ? c : Shade(c, 95)); FillRect(d->hDC, &d->rcItem, br); DeleteObject(br);
             SetBkMode(d->hDC, TRANSPARENT); SetTextColor(d->hDC, down ? RGB(255, 255, 255) : Shade(c, -70));
             HGDIOBJ of = SelectObject(d->hDC, g_font); RECT r = d->rcItem;
-            DrawTextW(d->hDC, names[d->itemID % 2], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE); SelectObject(d->hDC, of);
+            DrawTextW(d->hDC, names[d->itemID % 3], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE); SelectObject(d->hDC, of);
             return TRUE;
         }
         if (d->CtlType != ODT_BUTTON) break;
@@ -782,7 +922,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case ID_READ: case ID_S_SAVE: c = kBlue; break;
         case ID_EXPORT: c = kGreen; break;
         case ID_LOAD: case ID_S_RUN: c = kOrange; break;
-        case ID_WRITE: c = kRed; break;
+        case ID_WRITE: case ID_M_WRITE: c = kRed; break;
         default: c = kGray;
         }
         HBRUSH br = CreateSolidBrush(down ? Shade(c, -30) : c); FillRect(d->hDC, &d->rcItem, br); DeleteObject(br);
@@ -798,6 +938,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_COMMAND: {
         int id = LOWORD(w), ev = HIWORD(w);
+        if ((id == ID_M_USER || id == ID_M_POPHOST) && ev == EN_CHANGE && !g_mailSetting) { UpdateMailDerived(); return 0; }
+        if (id == ID_M_MAIL && ev == EN_CHANGE && !g_mailSetting) { g_emailAuto = false; return 0; }
         if (id == ID_PROFILE && ev == CBN_SELCHANGE) { RefreshStatus(); return 0; }
         if (id == ID_S_FREQ && ev == CBN_SELCHANGE) { EnableWindow(GetDlgItem(h, ID_S_DAY), SendDlgItemMessageW(h, ID_S_FREQ, CB_GETCURSEL, 0, 0) == 1); return 0; }
         if (ev != BN_CLICKED) return 0;
@@ -807,6 +949,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case ID_EXPORT: ExportXml(); break;
         case ID_LOAD: ActionLoad(); break;
         case ID_WRITE: ActionWrite(); break;
+        case ID_M_WRITE: ActionMail(); break;
         case ID_S_SAVE: ActionSaveSched(); break;
         case ID_S_RUN: { ActionSaveSched(); RunScheduled(SchedFromUi()); break; }
         case ID_S_AUTO: AutoStartSet(SendDlgItemMessageW(h, ID_S_AUTO, BM_GETCHECK, 0, 0) == BST_CHECKED); Log(AutoStartGet() ? L"已設定開機自動啟動。" : L"已取消開機自動啟動。"); break;
@@ -860,18 +1003,33 @@ static void CliOut(const wstring& s) {
     else { string u = WideToUtf8(t); WriteFile(o, u.data(), (DWORD)u.size(), &n, nullptr); }   // 導向檔案/管線時輸出 UTF-8
 }
 static int RunCli(int argc, wchar_t** argv) {
-    const wchar_t* usage = L"用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]  或  /export [/profile 設定檔資料夾]";
-    wstring xml, profile; bool yes = false, imp = false, exp = false;
+    const wchar_t* usage = L"用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]  或  /export [/profile 設定檔資料夾]  或  /mail [/user 名稱] [/email 地址] [/profile 設定檔資料夾]";
+    wstring xml, profile, cuser, cemail; bool yes = false, imp = false, exp = false, mail = false;
     for (int i = 1; i < argc; i++) {
         wstring a = argv[i]; size_t k = 0; while (k < a.size() && (a[k] == L'/' || a[k] == L'-')) k++;
         wstring o = Lower(a.substr(k));
         if (k == 0) { xml = a; continue; }
         if (o == L"import") imp = true;
         else if (o == L"export") exp = true;
+        else if (o == L"mail") mail = true;
+        else if (o == L"user" && i + 1 < argc) cuser = argv[++i];
+        else if (o == L"email" && i + 1 < argc) cemail = argv[++i];
         else if (o == L"y" || o == L"yes") yes = true;
         else if (o == L"profile" && i + 1 < argc) profile = argv[++i];
         else if (o == L"xml" && i + 1 < argc) xml = argv[++i];
         else { CliOut(usage); return 1; }
+    }
+    if (mail) {
+        if (imp || exp) { CliOut(usage); return 1; }
+        MailCfg c = DefaultMail(); if (!cuser.empty()) { c.user = cuser; c.email = cuser + L"@" + MailDomain(c.popHost); } if (!cemail.empty()) c.email = cemail;
+        if (profile.empty()) profile = DefaultProfile();
+        while (!profile.empty() && profile.back() == L'\\') profile.pop_back();
+        vector<wstring> lines;
+        if (profile.empty() || !LoadPrefs(profile, lines)) { CliOut(L"錯誤：找不到 Thunderbird Profile（prefs.js）。請先手動執行 Thunderbird 一次以產生 Profile。"); return 3; }
+        if (TbRunning()) { CliOut(L"錯誤：thunderbird.exe 正在執行，請先關閉。"); return 4; }
+        wstring bak, err = ApplyMail(profile, c, bak);
+        if (!err.empty()) { CliOut(L"錯誤：" + err); return 6; }
+        CliOut(L"已備份：" + bak); CliOut(L"已寫入郵件帳號 " + c.email + L"；郵件目錄 " + MailDir(c.user)); return 0;
     }
     if (imp == exp) { CliOut(usage); return 1; }
     wstring msg; int rc = imp ? TaskImport(xml, profile, yes, msg) : TaskExport(profile, msg);
