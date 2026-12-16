@@ -13,3 +13,5 @@ CardDAVConfig.xml
 *.pfx
 nomanifest.specs
 *.bak
+
+version.h

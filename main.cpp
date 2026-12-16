@@ -1,10 +1,11 @@
 // Thunderbird CardDAV 匯出/匯入工具 (C++17 / Win32)
-// 密碼以 PBKDF2-HMAC-SHA256 + AES-256-CBC (CNG) 加密，跨機可解；不碰 key4.db / logins.json。
+// 讀取 / 匯出 / 匯入 Thunderbird CardDAV 設定（不含密碼，不碰 key4.db / logins.json）；含排程、系統匣、開機自動啟動。
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <tlhelp32.h>
 #include <algorithm>
 using std::min;
@@ -19,6 +20,7 @@ using std::max;
 #include <cwctype>
 #include <cstring>
 #include "resource.h"
+#include "version.h"
 
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #pragma comment(lib, "user32.lib")
@@ -304,18 +306,162 @@ static wstring ApplyBooks(const wstring& profile, const vector<Book>& books, wst
     return L"";
 }
 
+
+// ============================ 共用工作（GUI / CLI / 排程共用）============================
+static wstring BooksToXml(const vector<Book>& v) {
+    wstring x = L"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<CardDAVConfig>\r\n  <Books>\r\n";
+    for (auto& b : v)
+        x += L"    <Book>\r\n      <Description>" + XmlEsc(b.desc) + L"</Description>\r\n      <ServerUrl>" + XmlEsc(b.url) +
+             L"</ServerUrl>\r\n      <Username>" + XmlEsc(b.user) + L"</Username>\r\n      <SyncIntervalMinutes>" + std::to_wstring(b.sync) +
+             L"</SyncIntervalMinutes>\r\n    </Book>\r\n";
+    return x + L"  </Books>\r\n</CardDAVConfig>\r\n";
+}
+static bool ParseXml(const wstring& path, vector<Book>& books) {
+    string raw; if (!ReadAll(path, raw)) return false;
+    wstring x = Utf8ToWide(raw);
+    for (size_t pos = 0;;) {
+        size_t a = x.find(L"<Book>", pos); if (a == wstring::npos) break;
+        size_t e = x.find(L"</Book>", a); if (e == wstring::npos) break;
+        wstring blk = x.substr(a, e - a); pos = e + 7;
+        Book b; b.desc = XmlTag(blk, L"Description"); b.url = XmlTag(blk, L"ServerUrl"); b.user = XmlTag(blk, L"Username");
+        int n = _wtoi(XmlTag(blk, L"SyncIntervalMinutes").c_str()); b.sync = n < 0 ? 30 : n;
+        books.push_back(b);
+    }
+    return true;
+}
+static bool ValidBook(const Book& b) {
+    return !b.desc.empty() && (b.url.compare(0, 7, L"http://") == 0 || b.url.compare(0, 8, L"https://") == 0);
+}
+static wstring DefaultProfile() { auto l = FindProfiles(); return l.empty() ? L"" : l[PickDefault(l)]; }
+
+// 匯入：XML → Profile。回傳碼：0 成功 2 XML 無效 3 無 Profile 4 Thunderbird 執行中 5 已有設定且未允許覆寫 6 寫入失敗
+static int TaskImport(wstring xml, wstring profile, bool overwrite, wstring& msg) {
+    if (xml.empty()) xml = ConfigPath();
+    vector<Book> books;
+    if (!ParseXml(xml, books) || books.empty()) { msg = L"無法讀取 XML 或內容無通訊錄：" + xml; return 2; }
+    for (auto& b : books) if (!ValidBook(b)) { msg = L"XML 內有無效項目（名稱空白或網址非 http/https）：" + b.url; return 2; }
+    if (profile.empty()) profile = DefaultProfile();
+    while (!profile.empty() && profile.back() == L'\\') profile.pop_back();
+    vector<wstring> lines;
+    if (profile.empty() || !LoadPrefs(profile, lines)) { msg = L"找不到 Thunderbird 設定檔（prefs.js）：" + profile; return 3; }
+    if (TbRunning()) { msg = L"thunderbird.exe 正在執行，請先關閉。"; return 4; }
+    auto ex = ParseCardDav(lines);
+    if (!ex.empty() && !overwrite) {
+        msg = L"目標已存在 CardDAV 設定且未允許覆寫（CLI 請加 /y）：";
+        for (auto& e : ex) msg += L" " + e.b.desc;
+        return 5;
+    }
+    wstring bak, err = ApplyBooks(profile, books, bak);
+    if (!err.empty()) { msg = err; return 6; }
+    msg = L"已備份：" + bak + L"；已寫入 " + std::to_wstring(books.size()) + L" 筆 → " + profile;
+    return 0;
+}
+// 匯出：Profile 的 CardDAV → CardDAVConfig.xml（exe 同目錄）
+static int TaskExport(wstring profile, wstring& msg) {
+    if (profile.empty()) profile = DefaultProfile();
+    while (!profile.empty() && profile.back() == L'\\') profile.pop_back();
+    vector<wstring> lines;
+    if (profile.empty() || !LoadPrefs(profile, lines)) { msg = L"找不到 Thunderbird 設定檔（prefs.js）：" + profile; return 3; }
+    auto ex = ParseCardDav(lines);
+    if (ex.empty()) { msg = L"此設定檔沒有 CardDAV，未匯出。"; return 2; }
+    vector<Book> v; for (auto& e : ex) v.push_back(e.b);
+    if (!WriteAll(ConfigPath(), WideToUtf8(BooksToXml(v)))) { msg = L"寫入失敗：" + ConfigPath(); return 6; }
+    msg = L"已匯出 " + std::to_wstring(v.size()) + L" 筆 → " + ConfigPath();
+    return 0;
+}
+
+// ============================ 設定（登錄檔 HKCU\Software\CardDavTool）============================
+static const wchar_t* RK = L"Software\\CardDavTool";
+static DWORD RegGetDw(const wchar_t* n, DWORD d) {
+    DWORD v = d, sz = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, RK, n, RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS ? v : d;
+}
+static void RegSetDw(const wchar_t* n, DWORD v) {
+    HKEY k; if (RegCreateKeyExW(HKEY_CURRENT_USER, RK, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) { RegSetValueExW(k, n, 0, REG_DWORD, (BYTE*)&v, sizeof(v)); RegCloseKey(k); }
+}
+static wstring RegGetStr(const wchar_t* n) {
+    wchar_t b[1024]; DWORD sz = sizeof(b);
+    return RegGetValueW(HKEY_CURRENT_USER, RK, n, RRF_RT_REG_SZ, nullptr, b, &sz) == ERROR_SUCCESS ? wstring(b) : wstring();
+}
+static void RegSetStr(const wchar_t* n, const wstring& s) {
+    HKEY k; if (RegCreateKeyExW(HKEY_CURRENT_USER, RK, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+        RegSetValueExW(k, n, 0, REG_SZ, (const BYTE*)s.c_str(), (DWORD)((s.size() + 1) * sizeof(wchar_t))); RegCloseKey(k);
+    }
+}
+// 開機自動啟動：HKCU\...\Run，啟動時帶 /tray 直接隱藏到系統匣
+static const wchar_t* RUNK = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static bool AutoStartGet() { return RegGetValueW(HKEY_CURRENT_USER, RUNK, L"CardDavTool", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS; }
+static void AutoStartSet(bool on) {
+    HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, RUNK, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    if (on) {
+        wchar_t p[MAX_PATH * 2]; GetModuleFileNameW(nullptr, p, MAX_PATH * 2);
+        wstring v = L"\"" + wstring(p) + L"\" /tray";
+        RegSetValueExW(k, L"CardDavTool", 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+    } else RegDeleteValueW(k, L"CardDavTool");
+    RegCloseKey(k);
+}
+
+// 排程：每日 / 每週（day: 0=週日…6=週六）
+struct Sched { bool on = false; int freq = 0, day = 1, hour = 9, min = 0, task = 0; bool over = false; };   // task: 0 匯出 1 匯入
+static Sched LoadSched() {
+    Sched s; s.on = RegGetDw(L"SchedOn", 0) != 0; s.freq = RegGetDw(L"SchedFreq", 0) ? 1 : 0; s.day = RegGetDw(L"SchedDay", 1) % 7;
+    s.hour = RegGetDw(L"SchedHour", 9) % 24; s.min = RegGetDw(L"SchedMin", 0) % 60; s.task = RegGetDw(L"SchedTask", 0) ? 1 : 0; s.over = RegGetDw(L"SchedOver", 0) != 0;
+    return s;
+}
+static void SaveSched(const Sched& s) {
+    RegSetDw(L"SchedOn", s.on); RegSetDw(L"SchedFreq", s.freq); RegSetDw(L"SchedDay", s.day); RegSetDw(L"SchedHour", s.hour);
+    RegSetDw(L"SchedMin", s.min); RegSetDw(L"SchedTask", s.task); RegSetDw(L"SchedOver", s.over);
+}
+static const wchar_t* kDayName[] = { L"週日", L"週一", L"週二", L"週三", L"週四", L"週五", L"週六" };
+static wstring NextRunText(const Sched& s) {
+    if (!s.on) return L"（排程未啟用）";
+    SYSTEMTIME n; GetLocalTime(&n); FILETIME fn; SystemTimeToFileTime(&n, &fn);
+    for (int d = 0; d <= 8; d++) {
+        SYSTEMTIME c = n; c.wHour = (WORD)s.hour; c.wMinute = (WORD)s.min; c.wSecond = 0; c.wMilliseconds = 0;
+        FILETIME f; SystemTimeToFileTime(&c, &f);
+        ULARGE_INTEGER u; u.LowPart = f.dwLowDateTime; u.HighPart = f.dwHighDateTime; u.QuadPart += (ULONGLONG)d * 864000000000ULL;
+        f.dwLowDateTime = u.LowPart; f.dwHighDateTime = u.HighPart; FileTimeToSystemTime(&f, &c);
+        if (s.freq == 1 && c.wDayOfWeek != s.day) continue;
+        if (CompareFileTime(&f, &fn) <= 0) continue;
+        wchar_t b[64]; _snwprintf(b, 64, L"%04d-%02d-%02d %02d:%02d（%s）", c.wYear, c.wMonth, c.wDay, c.wHour, c.wMinute, kDayName[c.wDayOfWeek]);
+        return b;
+    }
+    return L"";
+}
+
 // ============================ UI ============================
 enum {
-    ID_PROFILE = 1001, ID_BROWSE, ID_STATUS, ID_LIST,
-    ID_READ, ID_EXPORT, ID_LOAD, ID_WRITE, ID_LOG, ID_TITLE
+    ID_TAB = 1001, ID_PROFILE, ID_BROWSE, ID_STATUS, ID_LIST,
+    ID_READ, ID_EXPORT, ID_LOAD, ID_WRITE, ID_LOG, ID_TITLE,
+    ID_S_ON, ID_S_FREQ, ID_S_DAY, ID_S_TIME, ID_S_TASK, ID_S_OVER, ID_S_NEXT, ID_S_SAVE, ID_S_RUN, ID_S_AUTO
 };
+#define WM_TRAY (WM_APP + 1)
+#define WM_SHOWMAIN (WM_APP + 2)
+#define TIMER_SCHED 2
+#define MENU_SHOW 1
+#define MENU_RUN 2
+#define MENU_EXIT 3
+static const wchar_t* kWndClass = L"CardDavToolWnd";
 
-static HINSTANCE g_inst; static HWND g_wnd, g_list;
-static vector<Book> g_books; static vector<wstring> g_profiles;
-static bool g_populating = false;
-static HFONT g_font, g_fontBig;
+static HINSTANCE g_inst; static HWND g_wnd, g_list, g_tab;
+static vector<Book> g_books;
+static bool g_populating = false, g_quit = false, g_startHidden = false, g_trayAdded = false, g_tipShown = false;
+static HFONT g_font, g_fontBig;                       // 全域字型 14px
 static Gdiplus::Bitmap* g_logo = nullptr; static IStream* g_logoStream = nullptr;
+static vector<HWND> g_pg[2];                          // 兩個頁籤的控制項
+static std::map<HWND, COLORREF> g_lblColor;           // 標籤文字顏色
+static NOTIFYICONDATAW g_nid;
+static UINT g_msgTaskbar;
 
+// 色彩：按鈕依功能、頁籤各自一色、標籤依頁面與用途區分
+static const COLORREF kBlue = RGB(0x1E, 0x6F, 0xD9), kGreen = RGB(0x2E, 0x9E, 0x4F), kOrange = RGB(0xE0, 0x82, 0x1A),
+    kRed = RGB(0xC8, 0x3A, 0x3A), kGray = RGB(0x6B, 0x72, 0x80), kPurple = RGB(0x7C, 0x3A, 0xED);
+static const COLORREF kTabCol[2] = { kBlue, kOrange };
+static const COLORREF kCap0 = RGB(0x1D, 0x4E, 0x89), kHead0 = RGB(0x0F, 0x76, 0x6E), kCap1 = RGB(0x9A, 0x34, 0x12);
+
+static COLORREF Shade(COLORREF x, int k) {
+    return RGB(max(0, min(255, (int)GetRValue(x) + k)), max(0, min(255, (int)GetGValue(x) + k)), max(0, min(255, (int)GetBValue(x) + k)));
+}
 static wstring GetText(int id) {
     HWND h = GetDlgItem(g_wnd, id); int n = GetWindowTextLengthW(h);
     wstring s(n + 1, L'\0'); GetWindowTextW(h, &s[0], n + 1); s.resize(n); return s;
@@ -329,6 +475,26 @@ static void Log(const wstring& s) {
 }
 static void Warn(const wstring& s) { MessageBoxW(g_wnd, s.c_str(), L"提示", MB_OK | MB_ICONWARNING); }
 
+// ---- 系統匣 ----
+static void TrayAdd() {
+    if (g_trayAdded) return;
+    ZeroMemory(&g_nid, sizeof(g_nid)); g_nid.cbSize = sizeof(g_nid); g_nid.hWnd = g_wnd; g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; g_nid.uCallbackMessage = WM_TRAY;
+    g_nid.hIcon = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_ICON1));
+    wcscpy_s(g_nid.szTip, L"Thunderbird CardDAV 工具");
+    g_trayAdded = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
+}
+static void TrayDel() { if (g_trayAdded) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_trayAdded = false; } }
+static void TrayBalloon(const wstring& title, const wstring& msg) {
+    if (!g_trayAdded) return;
+    NOTIFYICONDATAW n = g_nid; n.uFlags = NIF_INFO; n.dwInfoFlags = NIIF_INFO;
+    wcsncpy_s(n.szInfoTitle, title.c_str(), _TRUNCATE); wcsncpy_s(n.szInfo, msg.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+static void UpdateTray() { if (LoadSched().on || g_startHidden) TrayAdd(); else if (IsWindowVisible(g_wnd)) TrayDel(); }
+static void ShowMain() { ShowWindow(g_wnd, SW_SHOW); ShowWindow(g_wnd, SW_RESTORE); SetForegroundWindow(g_wnd); }
+
+// ---- 通訊錄頁 ----
 static wstring CurProfile() {
     int i = (int)SendDlgItemMessageW(g_wnd, ID_PROFILE, CB_GETCURSEL, 0, 0);
     if (i < 0) return L"";
@@ -365,36 +531,14 @@ static bool Validate(const vector<Book>& v) {
     if (v.empty()) { Warn(L"請至少勾選一筆通訊錄"); return false; }
     for (auto& b : v) {
         if (b.desc.empty()) { Warn(L"顯示名稱不可空白：" + b.url); return false; }
-        if (b.url.compare(0, 7, L"http://") != 0 && b.url.compare(0, 8, L"https://") != 0) { Warn(L"網址須以 http:// 或 https:// 開頭：" + b.url); return false; }
+        if (!ValidBook(b)) { Warn(L"網址須以 http:// 或 https:// 開頭：" + b.url); return false; }
     }
     return true;
 }
-
-// ---- 匯出 / 載入 XML（不含密碼、不加密）----
 static void ExportXml() {
     auto v = Checked(); if (!Validate(v)) return;
-    wstring x = L"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<CardDAVConfig>\r\n  <Books>\r\n";
-    for (auto& b : v)
-        x += L"    <Book>\r\n      <Description>" + XmlEsc(b.desc) + L"</Description>\r\n      <ServerUrl>" + XmlEsc(b.url) +
-             L"</ServerUrl>\r\n      <Username>" + XmlEsc(b.user) + L"</Username>\r\n      <SyncIntervalMinutes>" + std::to_wstring(b.sync) +
-             L"</SyncIntervalMinutes>\r\n    </Book>\r\n";
-    x += L"  </Books>\r\n</CardDAVConfig>\r\n";
-    if (WriteAll(ConfigPath(), WideToUtf8(x))) Log(L"已匯出 " + std::to_wstring(v.size()) + L" 筆 → " + ConfigPath());
+    if (WriteAll(ConfigPath(), WideToUtf8(BooksToXml(v)))) Log(L"已匯出 " + std::to_wstring(v.size()) + L" 筆 → " + ConfigPath());
     else Log(L"匯出失敗：" + ConfigPath());
-}
-// silent=true：啟動自動載入，不跳視窗
-static bool ParseXml(const wstring& path, vector<Book>& books) {
-    string raw; if (!ReadAll(path, raw)) return false;
-    wstring x = Utf8ToWide(raw);
-    for (size_t pos = 0;;) {
-        size_t a = x.find(L"<Book>", pos); if (a == wstring::npos) break;
-        size_t e = x.find(L"</Book>", a); if (e == wstring::npos) break;
-        wstring blk = x.substr(a, e - a); pos = e + 7;
-        Book b; b.desc = XmlTag(blk, L"Description"); b.url = XmlTag(blk, L"ServerUrl"); b.user = XmlTag(blk, L"Username");
-        int n = _wtoi(XmlTag(blk, L"SyncIntervalMinutes").c_str()); b.sync = n < 0 ? 30 : n;
-        books.push_back(b);
-    }
-    return true;
 }
 static void LoadXml(const wstring& path, bool silent) {
     vector<Book> books;
@@ -409,8 +553,6 @@ static void ActionLoad() {
     o.lpstrFilter = L"XML (*.xml)\0*.xml\0\0"; o.lpstrInitialDir = dir.c_str(); o.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     if (GetOpenFileNameW(&o)) LoadXml(f, false);
 }
-
-// ---- 讀取 / 寫入 Thunderbird ----
 static void ActionRead() {
     vector<wstring> lines; wstring p = CurProfile();
     if (p.empty() || !LoadPrefs(p, lines)) { Warn(L"找不到 prefs.js，請選擇設定檔"); return; }
@@ -436,8 +578,6 @@ static void ActionWrite() {
     Log(L"已備份：" + bak); Log(L"已寫入 " + std::to_wstring(v.size()) + L" 筆。開啟 Thunderbird 後於首次同步輸入密碼。");
     RefreshStatus();
 }
-
-
 static void ActionBrowse() {
     BROWSEINFOW bi = {}; bi.hwndOwner = g_wnd; bi.lpszTitle = L"選擇 Thunderbird 設定檔資料夾（含 prefs.js）"; bi.ulFlags = BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS;
     LPITEMIDLIST pi = SHBrowseForFolderW(&bi); if (!pi) return;
@@ -452,6 +592,81 @@ static void ActionBrowse() {
     CoTaskMemFree(pi);
 }
 
+// ---- 排程頁 ----
+static Sched SchedFromUi() {
+    Sched s; s.on = SendDlgItemMessageW(g_wnd, ID_S_ON, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    s.freq = (int)SendDlgItemMessageW(g_wnd, ID_S_FREQ, CB_GETCURSEL, 0, 0); if (s.freq < 0) s.freq = 0;
+    s.day = (int)SendDlgItemMessageW(g_wnd, ID_S_DAY, CB_GETCURSEL, 0, 0); if (s.day < 0) s.day = 1;
+    SYSTEMTIME t = {}; DateTime_GetSystemtime(GetDlgItem(g_wnd, ID_S_TIME), &t); s.hour = t.wHour; s.min = t.wMinute;
+    s.task = (int)SendDlgItemMessageW(g_wnd, ID_S_TASK, CB_GETCURSEL, 0, 0); if (s.task < 0) s.task = 0;
+    s.over = SendDlgItemMessageW(g_wnd, ID_S_OVER, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    return s;
+}
+static void SchedToUi(const Sched& s) {
+    SendDlgItemMessageW(g_wnd, ID_S_ON, BM_SETCHECK, s.on ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(g_wnd, ID_S_FREQ, CB_SETCURSEL, s.freq, 0);
+    SendDlgItemMessageW(g_wnd, ID_S_DAY, CB_SETCURSEL, s.day, 0);
+    SYSTEMTIME t; GetLocalTime(&t); t.wHour = (WORD)s.hour; t.wMinute = (WORD)s.min; DateTime_SetSystemtime(GetDlgItem(g_wnd, ID_S_TIME), GDT_VALID, &t);
+    SendDlgItemMessageW(g_wnd, ID_S_TASK, CB_SETCURSEL, s.task, 0);
+    SendDlgItemMessageW(g_wnd, ID_S_OVER, BM_SETCHECK, s.over ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(g_wnd, ID_S_AUTO, BM_SETCHECK, AutoStartGet() ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetText(ID_S_NEXT, NextRunText(s));
+    EnableWindow(GetDlgItem(g_wnd, ID_S_DAY), s.freq == 1);
+}
+static int RunScheduled(const Sched& s) {
+    wstring prof = RegGetStr(L"Profile"), msg;
+    int rc = s.task == 0 ? TaskExport(prof, msg) : TaskImport(L"", prof, s.over, msg);
+    wstring head = wstring(L"[排程] ") + (s.task == 0 ? L"匯出" : L"匯入");
+    Log(head + (rc == 0 ? L" 成功：" : L" 失敗（代碼 " + std::to_wstring(rc) + L"）：") + msg);
+    if (!IsWindowVisible(g_wnd)) TrayBalloon(L"CardDAV 排程", wstring(rc == 0 ? L"成功：" : L"失敗：") + msg);
+    return rc;
+}
+// 每 20 秒檢查一次；到點且本分鐘尚未執行才跑。Thunderbird 執行中（代碼 4）不記錄，下個週期重試
+static void SchedTick() {
+    Sched s = LoadSched(); if (!s.on) return;
+    SYSTEMTIME t; GetLocalTime(&t);
+    if (t.wHour != s.hour || t.wMinute != s.min) return;
+    if (s.freq == 1 && t.wDayOfWeek != s.day) return;
+    wchar_t key[32]; _snwprintf(key, 32, L"%04d%02d%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    if (RegGetStr(L"LastRun") == key) return;
+    int rc = RunScheduled(s);
+    if (rc != 4) RegSetStr(L"LastRun", key);
+    SetText(ID_S_NEXT, NextRunText(s));
+}
+static void ActionSaveSched() {
+    Sched s = SchedFromUi(); SaveSched(s); RegSetStr(L"Profile", CurProfile());
+    AutoStartSet(SendDlgItemMessageW(g_wnd, ID_S_AUTO, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    SetText(ID_S_NEXT, NextRunText(s)); UpdateTray();
+    Log(s.on ? L"排程已儲存並啟用，下次執行：" + NextRunText(s) : L"排程已儲存（未啟用）。");
+}
+
+// ---- 環境檢查（啟動時）----
+static bool CopyToClipboard(const wstring& s) {
+    if (!OpenClipboard(g_wnd)) return false; EmptyClipboard();
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (s.size() + 1) * sizeof(wchar_t));
+    if (h) { memcpy(GlobalLock(h), s.c_str(), (s.size() + 1) * sizeof(wchar_t)); GlobalUnlock(h); SetClipboardData(CF_UNICODETEXT, h); }
+    CloseClipboard(); return h != nullptr;
+}
+static void CheckEnv(bool popup) {
+    const wchar_t* cands[] = { L"%ProgramFiles%\\Mozilla Thunderbird\\thunderbird.exe", L"%ProgramFiles(x86)%\\Mozilla Thunderbird\\thunderbird.exe",
+                               L"%LOCALAPPDATA%\\Programs\\Mozilla Thunderbird\\thunderbird.exe" };
+    bool inst = false;
+    for (auto c : cands) { wchar_t b[MAX_PATH]; ExpandEnvironmentStringsW(c, b, MAX_PATH); if (Exists(b)) { inst = true; break; } }
+    if (!inst) {
+        HKEY k; if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\thunderbird.exe", 0, KEY_READ, &k) == ERROR_SUCCESS) { inst = true; RegCloseKey(k); }
+    }
+    bool prof = Exists(TbRoot() + L"\\Profiles");
+    if (inst && prof) { Log(L"環境檢查：通過（已找到 Thunderbird 與設定檔資料夾）。"); return; }
+    const wchar_t* cmd = L"winget install --id Mozilla.Thunderbird -e";
+    wstring m;
+    if (!inst) m += L"• 找不到 Thunderbird 程式。\n  安裝指令：" + wstring(cmd) + L"\n\n";
+    if (!prof) m += L"• 找不到設定檔資料夾（%APPDATA%\\Thunderbird\\Profiles）。\n  請先啟動 Thunderbird 一次以建立設定檔，或用「瀏覽資料夾」指定。\n";
+    Log(L"環境檢查：缺少必要元件，詳見提示。" + wstring(!inst ? L" 安裝指令：" : L"") + (!inst ? cmd : L""));
+    if (!popup) return;
+    MessageBoxW(g_wnd, m.c_str(), L"環境檢查", MB_OK | MB_ICONWARNING);
+    if (!inst && MessageBoxW(g_wnd, L"是否把安裝指令複製到剪貼簿？", L"環境檢查", MB_YESNO | MB_ICONQUESTION) == IDYES) CopyToClipboard(cmd);
+}
+
 // ---- 內嵌 PNG → GDI+ ----
 static void LoadLogo() {
     HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(IDB_LOGO), RT_RCDATA); if (!r) return;
@@ -460,43 +675,81 @@ static void LoadLogo() {
     if (SUCCEEDED(CreateStreamOnHGlobal(g, TRUE, &g_logoStream))) g_logo = Gdiplus::Bitmap::FromStream(g_logoStream);
 }
 
-static HWND Mk(const wchar_t* cls, const wchar_t* txt, DWORD st, int x, int y, int w, int h, int id, DWORD ex = 0) {
-    return CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | st, x, y, w, h, g_wnd, (HMENU)(INT_PTR)id, g_inst, nullptr);
+// ---- 建立控制項 ----
+static HWND Mk(int pg, const wchar_t* cls, const wchar_t* txt, DWORD st, int x, int y, int w, int h, int id, DWORD ex = 0) {
+    HWND c = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | st, x, y, w, h, g_wnd, (HMENU)(INT_PTR)id, g_inst, nullptr);
+    if (pg >= 0) g_pg[pg].push_back(c);
+    return c;
 }
-#define LBL(t, x, y, w) Mk(L"STATIC", t, 0, x, y + 3, w, 20, -1)
-#define BTN(t, x, y, w, id) Mk(WC_BUTTONW, t, WS_TABSTOP | BS_OWNERDRAW, x, y, w, 28, id)
-#define EDT(x, y, w, id, extra) Mk(WC_EDITW, L"", WS_TABSTOP | ES_AUTOHSCROLL | extra, x, y, w, 24, id, WS_EX_CLIENTEDGE)
+static HWND Lbl(int pg, const wchar_t* t, int x, int y, int w, COLORREF col, int h = 24, int id = -1) {
+    HWND c = Mk(pg, L"STATIC", t, 0, x, y + 3, w, h, id); g_lblColor[c] = col; return c;
+}
+static HWND Btn(int pg, const wchar_t* t, int x, int y, int w, int id) { return Mk(pg, WC_BUTTONW, t, WS_TABSTOP | BS_OWNERDRAW, x, y, w, 34, id); }
+static HWND Edt(int pg, int x, int y, int w, int id, DWORD extra = 0) { return Mk(pg, WC_EDITW, L"", WS_TABSTOP | ES_AUTOHSCROLL | extra, x, y, w, 28, id, WS_EX_CLIENTEDGE); }
+static HWND Chk(int pg, const wchar_t* t, int x, int y, int w, int id) { return Mk(pg, WC_BUTTONW, t, WS_TABSTOP | BS_AUTOCHECKBOX, x, y, w, 28, id); }
+static HWND Cbo(int pg, int x, int y, int w, int id) { return Mk(pg, WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, x, y, w, 300, id); }
 
+static void ShowPage(int i) {
+    for (int p = 0; p < 2; p++) for (HWND h : g_pg[p]) ShowWindow(h, p == i ? SW_SHOW : SW_HIDE);
+}
 static void CreateUi() {
-    HWND t = Mk(L"STATIC", L"CardDAV 通訊錄：匯出與匯入", 0, 84, 22, 500, 30, ID_TITLE); SendMessageW(t, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
-    LBL(L"Thunderbird 設定檔", 16, 76, 120);
-    Mk(WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 140, 76, 600, 300, ID_PROFILE);
-    BTN(L"瀏覽資料夾…", 750, 75, 94, ID_BROWSE);
-    LBL(L"此設定檔現有的 CardDAV（名稱 / 網址 / 帳號）", 16, 110, 400);
-    Mk(WC_EDITW, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 16, 134, 828, 96, ID_STATUS, WS_EX_CLIENTEDGE);
+    HWND t = Mk(-1, L"STATIC", L"CardDAV 通訊錄：匯出與匯入", 0, 84, 20, 700, 36, ID_TITLE); SendMessageW(t, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
+    g_lblColor[t] = kBlue;
+    g_tab = Mk(-1, WC_TABCONTROLW, L"", WS_TABSTOP | TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH, 16, 70, 948, 38, ID_TAB);
+    const wchar_t* tn[] = { L"通訊錄", L"排程與自動啟動" };
+    for (int i = 0; i < 2; i++) { TCITEMW ti = {}; ti.mask = TCIF_TEXT; ti.pszText = (LPWSTR)tn[i]; TabCtrl_InsertItem(g_tab, i, &ti); }
+    TabCtrl_SetItemSize(g_tab, 200, 36);
 
-    g_list = Mk(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 16, 240, 828, 250, ID_LIST, WS_EX_CLIENTEDGE);
+    // 頁籤 0：通訊錄
+    Lbl(0, L"Thunderbird 設定檔", 16, 122, 170, kCap0);
+    Cbo(0, 190, 120, 640, ID_PROFILE);
+    Btn(0, L"瀏覽資料夾…", 840, 118, 124, ID_BROWSE);
+    Lbl(0, L"此設定檔現有的 CardDAV（名稱 / 網址 / 帳號）", 16, 160, 600, kHead0);
+    Mk(0, WC_EDITW, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 16, 190, 948, 76, ID_STATUS, WS_EX_CLIENTEDGE);
+    Lbl(0, L"作業清單（勾選者才會匯出／寫入）", 16, 272, 600, kHead0);
+    g_list = Mk(0, WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 16, 302, 948, 210, ID_LIST, WS_EX_CLIENTEDGE);
     ListView_SetExtendedListViewStyle(g_list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
-    const wchar_t* cn[] = { L"顯示名稱 Description", L"伺服器網址 Server URL", L"帳號 Username", L"同步(分)" }; int cw[] = { 190, 360, 170, 80 };
+    const wchar_t* cn[] = { L"顯示名稱 Description", L"伺服器網址 Server URL", L"帳號 Username", L"同步(分)" }; int cw[] = { 210, 440, 180, 100 };
     for (int i = 0; i < 4; i++) { LVCOLUMNW c = {}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (LPWSTR)cn[i]; c.cx = cw[i]; ListView_InsertColumn(g_list, i, &c); }
+    Btn(0, L"從本機 Thunderbird 讀取", 16, 522, 240, ID_READ); Btn(0, L"匯出成 XML", 264, 522, 160, ID_EXPORT);
+    Btn(0, L"載入 XML", 432, 522, 160, ID_LOAD); Btn(0, L"寫入至本機 Thunderbird", 600, 522, 240, ID_WRITE);
 
-    BTN(L"從本機 Thunderbird 讀取", 16, 502, 200, ID_READ); BTN(L"匯出成 XML", 224, 502, 130, ID_EXPORT);
-    BTN(L"載入 XML", 362, 502, 130, ID_LOAD); BTN(L"寫入至本機 Thunderbird", 500, 502, 200, ID_WRITE);
-    Mk(WC_EDITW, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 16, 542, 828, 160, ID_LOG, WS_EX_CLIENTEDGE);
+    // 頁籤 1：排程
+    Chk(1, L"啟用排程（啟用後按關閉鈕會縮到系統匣繼續待命）", 16, 124, 700, ID_S_ON);
+    Lbl(1, L"頻率", 16, 170, 110, kCap1); { HWND c = Cbo(1, 130, 168, 140, ID_S_FREQ); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"每日"); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"每週"); }
+    Lbl(1, L"星期", 300, 170, 70, kCap1); { HWND c = Cbo(1, 374, 168, 130, ID_S_DAY); for (auto d : kDayName) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)d); }
+    Lbl(1, L"時間", 16, 214, 110, kCap1);
+    { HWND c = Mk(1, DATETIMEPICK_CLASSW, L"", WS_TABSTOP | DTS_TIMEFORMAT | DTS_UPDOWN, 130, 212, 140, 28, ID_S_TIME); DateTime_SetFormat(c, L"HH:mm"); }
+    Lbl(1, L"工作", 16, 258, 110, kCap1);
+    { HWND c = Cbo(1, 130, 256, 620, ID_S_TASK); SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"匯出：讀取本機 Thunderbird 存成 CardDAVConfig.xml");
+      SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)L"匯入：把 CardDAVConfig.xml 寫入 Thunderbird"); }
+    Chk(1, L"匯入時覆寫現有設定（未勾選且目標已有設定時，排程會中止）", 130, 302, 760, ID_S_OVER);
+    Lbl(1, L"下次執行", 16, 348, 110, kCap1); { HWND c = Lbl(1, L"", 130, 348, 700, kPurple, 24, ID_S_NEXT); (void)c; }
+    Btn(1, L"儲存排程", 130, 392, 160, ID_S_SAVE); Btn(1, L"立即執行一次", 298, 392, 180, ID_S_RUN);
+    Chk(1, L"隨 Windows 開機自動啟動（啟動後直接隱藏至系統匣）", 16, 450, 800, ID_S_AUTO);
+    Lbl(1, L"排程使用「通訊錄」頁所選的 Thunderbird 設定檔；要完全結束程式，請在系統匣圖示按右鍵選「離開」。", 16, 494, 940, kGray, 48);
 
-    auto setf = [](HWND h, LPARAM) -> BOOL { if (h != GetDlgItem(g_wnd, ID_TITLE)) SendMessageW(h, WM_SETFONT, (WPARAM)g_font, TRUE); return TRUE; };
-    EnumChildWindows(g_wnd, setf, 0);
+    Lbl(-1, L"記錄", 16, 566, 100, kHead0);
+    Mk(-1, WC_EDITW, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 16, 594, 948, 186, ID_LOG, WS_EX_CLIENTEDGE);
 
-    g_profiles = FindProfiles();
-    for (auto& p : g_profiles) SendDlgItemMessageW(g_wnd, ID_PROFILE, CB_ADDSTRING, 0, (LPARAM)p.c_str());
-    if (!g_profiles.empty()) SendDlgItemMessageW(g_wnd, ID_PROFILE, CB_SETCURSEL, PickDefault(g_profiles), 0);
+    EnumChildWindows(g_wnd, [](HWND h, LPARAM) -> BOOL { if (GetDlgCtrlID(h) != ID_TITLE) SendMessageW(h, WM_SETFONT, (WPARAM)g_font, TRUE); return TRUE; }, 0);
+
+    auto profs = FindProfiles();
+    for (auto& p : profs) SendDlgItemMessageW(g_wnd, ID_PROFILE, CB_ADDSTRING, 0, (LPARAM)p.c_str());
+    int idx = -1; wstring saved = RegGetStr(L"Profile");
+    if (!saved.empty()) idx = (int)SendDlgItemMessageW(g_wnd, ID_PROFILE, CB_FINDSTRINGEXACT, -1, (LPARAM)saved.c_str());
+    if (idx < 0 && !profs.empty()) idx = PickDefault(profs);
+    if (idx >= 0) SendDlgItemMessageW(g_wnd, ID_PROFILE, CB_SETCURSEL, idx, 0);
     RefreshStatus();
+    SchedToUi(LoadSched());
+    ShowPage(0);
     if (Exists(ConfigPath())) LoadXml(ConfigPath(), true);   // 啟動自動載入
 }
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == g_msgTaskbar && g_msgTaskbar) { g_trayAdded = false; if (LoadSched().on || g_startHidden || !IsWindowVisible(h)) TrayAdd(); return 0; }
     switch (m) {
-    case WM_CREATE: g_wnd = h; CreateUi(); return 0;
+    case WM_CREATE: g_wnd = h; CreateUi(); SetTimer(h, TIMER_SCHED, 20000, nullptr); return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
         if (g_logo) {
@@ -506,22 +759,34 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         EndPaint(h, &ps); return 0;
     }
+    case WM_CTLCOLORSTATIC: {
+        auto it = g_lblColor.find((HWND)l);
+        if (it != g_lblColor.end()) { SetTextColor((HDC)w, it->second); SetBkMode((HDC)w, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_BTNFACE); }
+        break;
+    }
     case WM_DRAWITEM: {
-        // 自繪按鈕：依功能上色（藍=讀取、綠=匯出、橘=載入、紅=寫入、灰=瀏覽）
         DRAWITEMSTRUCT* d = (DRAWITEMSTRUCT*)l;
-        if (d->CtlType != ODT_BUTTON) break;
-        COLORREF c;
-        switch (d->CtlID) {
-        case ID_READ: c = RGB(0x1E, 0x6F, 0xD9); break;
-        case ID_EXPORT: c = RGB(0x2E, 0x9E, 0x4F); break;
-        case ID_LOAD: c = RGB(0xE0, 0x82, 0x1A); break;
-        case ID_WRITE: c = RGB(0xC8, 0x3A, 0x3A); break;
-        default: c = RGB(0x6B, 0x72, 0x80);
-        }
         bool down = (d->itemState & ODS_SELECTED) != 0, focus = (d->itemState & ODS_FOCUS) != 0;
-        auto sh = [](COLORREF x, int k) { return RGB(max(0, min(255, (int)GetRValue(x) + k)), max(0, min(255, (int)GetGValue(x) + k)), max(0, min(255, (int)GetBValue(x) + k))); };
-        HBRUSH br = CreateSolidBrush(down ? sh(c, -30) : c); FillRect(d->hDC, &d->rcItem, br); DeleteObject(br);
-        HBRUSH fr = CreateSolidBrush(sh(c, -50)); FrameRect(d->hDC, &d->rcItem, fr); DeleteObject(fr);
+        if (d->CtlType == ODT_TAB) {   // 頁籤：每個頁籤一個顏色，選取時實心、未選取時淡色
+            static const wchar_t* names[] = { L"通訊錄", L"排程與自動啟動" };
+            COLORREF c = kTabCol[d->itemID % 2];
+            HBRUSH br = CreateSolidBrush(down ? c : Shade(c, 95)); FillRect(d->hDC, &d->rcItem, br); DeleteObject(br);
+            SetBkMode(d->hDC, TRANSPARENT); SetTextColor(d->hDC, down ? RGB(255, 255, 255) : Shade(c, -70));
+            HGDIOBJ of = SelectObject(d->hDC, g_font); RECT r = d->rcItem;
+            DrawTextW(d->hDC, names[d->itemID % 2], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE); SelectObject(d->hDC, of);
+            return TRUE;
+        }
+        if (d->CtlType != ODT_BUTTON) break;
+        COLORREF c;   // 按鈕：依功能上色
+        switch (d->CtlID) {
+        case ID_READ: case ID_S_SAVE: c = kBlue; break;
+        case ID_EXPORT: c = kGreen; break;
+        case ID_LOAD: case ID_S_RUN: c = kOrange; break;
+        case ID_WRITE: c = kRed; break;
+        default: c = kGray;
+        }
+        HBRUSH br = CreateSolidBrush(down ? Shade(c, -30) : c); FillRect(d->hDC, &d->rcItem, br); DeleteObject(br);
+        HBRUSH fr = CreateSolidBrush(Shade(c, -50)); FrameRect(d->hDC, &d->rcItem, fr); DeleteObject(fr);
         wchar_t t[128]; GetWindowTextW(d->hwndItem, t, 128);
         SetBkMode(d->hDC, TRANSPARENT); SetTextColor(d->hDC, RGB(255, 255, 255));
         HGDIOBJ of = SelectObject(d->hDC, g_font);
@@ -531,30 +796,63 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (focus) { RECT f = d->rcItem; InflateRect(&f, -3, -3); DrawFocusRect(d->hDC, &f); }
         return TRUE;
     }
-    case WM_COMMAND: {        int id = LOWORD(w), ev = HIWORD(w);
+    case WM_COMMAND: {
+        int id = LOWORD(w), ev = HIWORD(w);
         if (id == ID_PROFILE && ev == CBN_SELCHANGE) { RefreshStatus(); return 0; }
+        if (id == ID_S_FREQ && ev == CBN_SELCHANGE) { EnableWindow(GetDlgItem(h, ID_S_DAY), SendDlgItemMessageW(h, ID_S_FREQ, CB_GETCURSEL, 0, 0) == 1); return 0; }
         if (ev != BN_CLICKED) return 0;
-        int sel = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
         switch (id) {
         case ID_BROWSE: ActionBrowse(); break;
         case ID_READ: ActionRead(); break;
         case ID_EXPORT: ExportXml(); break;
         case ID_LOAD: ActionLoad(); break;
         case ID_WRITE: ActionWrite(); break;
+        case ID_S_SAVE: ActionSaveSched(); break;
+        case ID_S_RUN: { ActionSaveSched(); RunScheduled(SchedFromUi()); break; }
+        case ID_S_AUTO: AutoStartSet(SendDlgItemMessageW(h, ID_S_AUTO, BM_GETCHECK, 0, 0) == BST_CHECKED); Log(AutoStartGet() ? L"已設定開機自動啟動。" : L"已取消開機自動啟動。"); break;
+        case MENU_SHOW: ShowMain(); break;
+        case MENU_RUN: { Sched s = LoadSched(); RunScheduled(s); break; }
+        case MENU_EXIT: g_quit = true; DestroyWindow(h); break;
         }
         return 0;
     }
+    case WM_NOTIFY: {
+        NMHDR* n = (NMHDR*)l;
+        if (n->idFrom == ID_TAB && n->code == TCN_SELCHANGE) ShowPage(TabCtrl_GetCurSel(g_tab));
+        return 0;
+    }
+    case WM_TIMER: if (w == TIMER_SCHED) SchedTick(); return 0;
+    case WM_TRAY:
+        if (LOWORD(l) == WM_LBUTTONDBLCLK) ShowMain();
+        else if (LOWORD(l) == WM_RBUTTONUP) {
+            HMENU mn = CreatePopupMenu();
+            AppendMenuW(mn, MF_STRING, MENU_SHOW, L"顯示視窗"); AppendMenuW(mn, MF_STRING, MENU_RUN, L"立即執行排程工作");
+            AppendMenuW(mn, MF_SEPARATOR, 0, nullptr); AppendMenuW(mn, MF_STRING, MENU_EXIT, L"離開");
+            POINT pt; GetCursorPos(&pt); SetForegroundWindow(h);
+            TrackPopupMenu(mn, TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, nullptr); PostMessageW(h, WM_NULL, 0, 0); DestroyMenu(mn);
+        }
+        return 0;
+    case WM_SHOWMAIN: ShowMain(); return 0;
+    case WM_CLOSE:   // 排程啟用時：縮到系統匣繼續待命
+        if (!g_quit && LoadSched().on) {
+            ShowWindow(h, SW_HIDE); TrayAdd();
+            if (!g_tipShown) { TrayBalloon(L"Thunderbird CardDAV 工具", L"排程啟用中，程式已縮到系統匣繼續待命。"); g_tipShown = true; }
+            return 0;
+        }
+        DestroyWindow(h); return 0;
     case WM_DESTROY:
-        PostQuitMessage(0); return 0;
+        KillTimer(h, TIMER_SCHED); TrayDel(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 
 // ============================ 命令列模式 ============================
 // 用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]
+//       CardDavTool.exe /export [/profile 設定檔資料夾]
+//       CardDavTool.exe /tray     （GUI，啟動後直接隱藏到系統匣）
 //   不給 XML 路徑：用 exe 同目錄的 CardDAVConfig.xml；不給 /profile：用 profiles.ini 的預設 Profile
 //   /y：目標已有 CardDAV 時直接覆寫（沿用原識別碼）；不給則中止
-// 結束碼：0 成功 1 參數錯誤 2 XML 無法讀取或無資料 3 找不到 Profile 4 Thunderbird 執行中 5 已有設定且未加 /y 6 寫入失敗
+// 結束碼：0 成功 1 參數錯誤 2 XML 無效或無資料 3 找不到 Profile 4 Thunderbird 執行中 5 已有設定且未加 /y 6 寫入失敗
 static void CliOut(const wstring& s) {
     HANDLE o = GetStdHandle(STD_OUTPUT_HANDLE); if (!o || o == INVALID_HANDLE_VALUE) return;
     wstring t = s + L"\r\n"; DWORD n = 0;
@@ -562,69 +860,63 @@ static void CliOut(const wstring& s) {
     else { string u = WideToUtf8(t); WriteFile(o, u.data(), (DWORD)u.size(), &n, nullptr); }   // 導向檔案/管線時輸出 UTF-8
 }
 static int RunCli(int argc, wchar_t** argv) {
-    wstring xml, profile; bool yes = false, imp = false;
+    const wchar_t* usage = L"用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]  或  /export [/profile 設定檔資料夾]";
+    wstring xml, profile; bool yes = false, imp = false, exp = false;
     for (int i = 1; i < argc; i++) {
         wstring a = argv[i]; size_t k = 0; while (k < a.size() && (a[k] == L'/' || a[k] == L'-')) k++;
         wstring o = Lower(a.substr(k));
         if (k == 0) { xml = a; continue; }
         if (o == L"import") imp = true;
+        else if (o == L"export") exp = true;
         else if (o == L"y" || o == L"yes") yes = true;
         else if (o == L"profile" && i + 1 < argc) profile = argv[++i];
         else if (o == L"xml" && i + 1 < argc) xml = argv[++i];
-        else { CliOut(L"用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]"); return 1; }
+        else { CliOut(usage); return 1; }
     }
-    if (!imp) { CliOut(L"用法：CardDavTool.exe /import [XML路徑] [/profile 設定檔資料夾] [/y]"); return 1; }
-    if (xml.empty()) xml = ConfigPath();
-    vector<Book> books;
-    if (!ParseXml(xml, books) || books.empty()) { CliOut(L"錯誤：無法讀取 XML 或內容無通訊錄：" + xml); return 2; }
-    for (auto& b : books)
-        if (b.desc.empty() || (b.url.compare(0, 7, L"http://") != 0 && b.url.compare(0, 8, L"https://") != 0)) { CliOut(L"錯誤：XML 內有無效項目（名稱空白或網址非 http/https）：" + b.url); return 2; }
-    if (profile.empty()) { auto l = FindProfiles(); if (!l.empty()) profile = l[PickDefault(l)]; }
-    while (!profile.empty() && profile.back() == L'\\') profile.pop_back();
-    vector<wstring> lines;
-    if (profile.empty() || !LoadPrefs(profile, lines)) { CliOut(L"錯誤：找不到 Thunderbird 設定檔（prefs.js）：" + profile); return 3; }
-    if (TbRunning()) { CliOut(L"錯誤：thunderbird.exe 正在執行，請先關閉。"); return 4; }
-    auto ex = ParseCardDav(lines);
-    if (!ex.empty() && !yes) {
-        CliOut(L"目標已存在 CardDAV 設定：");
-        for (auto& e : ex) CliOut(L"  " + e.b.desc + L"  " + e.b.url);
-        CliOut(L"未寫入。若要覆寫請加 /y。"); return 5;
-    }
-    wstring bak, err = ApplyBooks(profile, books, bak);
-    if (!err.empty()) { CliOut(L"錯誤：" + err); return 6; }
-    CliOut(L"已備份：" + bak); CliOut(L"已寫入 " + std::to_wstring(books.size()) + L" 筆 → " + profile);
-    return 0;
+    if (imp == exp) { CliOut(usage); return 1; }
+    wstring msg; int rc = imp ? TaskImport(xml, profile, yes, msg) : TaskExport(profile, msg);
+    CliOut(rc == 0 ? msg : L"錯誤：" + msg);
+    return rc;
 }
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
-    {   // 有命令列參數就走 CLI，不開視窗
+    {   // 有命令列參數就走 CLI（/tray 除外），不開視窗
         int argc = 0; wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-        if (argv && argc > 1) {
+        if (argv && argc == 2 && _wcsicmp(argv[1], L"/tray") == 0) g_startHidden = true;
+        else if (argv && argc > 1) {
             HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE);   // 已被導向（檔案/管線）就直接用；否則附加到父主控台
             if (!so || so == INVALID_HANDLE_VALUE || GetFileType(so) == FILE_TYPE_UNKNOWN) AttachConsole(ATTACH_PARENT_PROCESS);
             int rc = RunCli(argc, argv); LocalFree(argv); return rc;
         }
+        if (argv) LocalFree(argv);
     }
+    // 單一執行個體：已在執行就叫出既有視窗（避免排程重複執行）
+    HANDLE mtx = CreateMutexW(nullptr, TRUE, L"Local\\CardDavTool_Singleton");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND ex = FindWindowW(kWndClass, nullptr); if (ex && !g_startHidden) PostMessageW(ex, WM_SHOWMAIN, 0, 0); return 0; }
+
     g_inst = inst;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
-    INITCOMMONCONTROLSEX ic = { sizeof(ic), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES }; InitCommonControlsEx(&ic);
+    INITCOMMONCONTROLSEX ic = { sizeof(ic), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_TAB_CLASSES | ICC_DATE_CLASSES }; InitCommonControlsEx(&ic);
     Gdiplus::GdiplusStartupInput gi; ULONG_PTR tok; Gdiplus::GdiplusStartup(&tok, &gi, nullptr);
     LoadLogo();
 
     NONCLIENTMETRICSW ncm = { sizeof(ncm) }; SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-    g_font = CreateFontIndirectW(&ncm.lfMessageFont);
-    LOGFONTW big = ncm.lfMessageFont; big.lfHeight = big.lfHeight * 14 / 10 * 1; big.lfWeight = FW_BOLD; g_fontBig = CreateFontIndirectW(&big);
+    LOGFONTW lf = ncm.lfMessageFont; lf.lfHeight = -14; lf.lfWeight = FW_NORMAL; g_font = CreateFontIndirectW(&lf);   // 全域 14px
+    LOGFONTW big = lf; big.lfHeight = -26; big.lfWeight = FW_BOLD; g_fontBig = CreateFontIndirectW(&big);
+    g_msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
 
-    WNDCLASSEXW wc = { sizeof(wc) }; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"CardDavToolWnd";
+    WNDCLASSEXW wc = { sizeof(wc) }; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = kWndClass;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_ICON1)); wc.hIconSm = wc.hIcon;   // 標題列/工作列圖示
     RegisterClassExW(&wc);
 
-    RECT rc = { 0, 0, 860, 716 }; DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    RECT rc = { 0, 0, 980, 796 }; DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     AdjustWindowRect(&rc, st, FALSE);
-    HWND hw = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"Thunderbird CardDAV 匯出／匯入工具", st, CW_USEDEFAULT, CW_USEDEFAULT,
+    HWND hw = CreateWindowExW(WS_EX_CONTROLPARENT, kWndClass, L"Thunderbird CardDAV 匯出／匯入工具  v" APP_VERSION_W, st, CW_USEDEFAULT, CW_USEDEFAULT,
                               rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, inst, nullptr);
-    ShowWindow(hw, show); UpdateWindow(hw);
+    if (g_startHidden) { TrayAdd(); ShowWindow(hw, SW_HIDE); }
+    else { ShowWindow(hw, show); UpdateWindow(hw); }
+    CheckEnv(!g_startHidden);   // 啟動時自動檢查環境
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -634,5 +926,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     delete g_logo; if (g_logoStream) g_logoStream->Release();
     Gdiplus::GdiplusShutdown(tok);
     CoUninitialize();
+    if (mtx) CloseHandle(mtx);
     return (int)msg.wParam;
 }

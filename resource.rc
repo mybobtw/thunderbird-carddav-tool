@@ -1,5 +1,6 @@
 #include "resource.h"
 #include <winver.h>
+#include "version.h"
 
 IDI_ICON1 ICON    "Assets\\app.ico"
 IDB_LOGO  RCDATA  "Assets\\logo.png"
@@ -21,11 +22,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName",      "WRAP\0"
       VALUE "FileDescription",  "Thunderbird CardDAV export/import tool\0"
-      VALUE "FileVersion",      "1.0.0.0\0"
+      VALUE "FileVersion",      APP_VERSION "\0"
       VALUE "InternalName",     "CardDavTool\0"
       VALUE "OriginalFilename", "CardDavTool.exe\0"
       VALUE "ProductName",      "Thunderbird CardDAV Tool\0"
-      VALUE "ProductVersion",   "1.0.0.0\0"
+      VALUE "ProductVersion",   APP_VERSION "\0"
       VALUE "LegalCopyright",   "Internal use\0"
     END
   END

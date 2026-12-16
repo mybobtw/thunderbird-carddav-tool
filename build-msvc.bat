@@ -1,9 +1,10 @@
 @echo off
-rem ? "x64 Native Tools Command Prompt for VS" ??
+rem Run from "x64 Native Tools Command Prompt for VS" (MSVC, x64)
 cd /d "%~dp0"
+for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss"') do set APPVER=%%i
+> version.h echo #define APP_VERSION "%APPVER%"
+>> version.h echo #define APP_VERSION_W L"%APPVER%"
 rc.exe /nologo /fo resource.res resource.rc || exit /b 1
 cl.exe /nologo /std:c++17 /utf-8 /O2 /MT /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN main.cpp resource.res ^
   /Fe:CardDavTool.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /OPT:REF /OPT:ICF ^
-  user32.lib gdi32.lib comctl32.lib comdlg32.lib shell32.lib ole32.lib gdiplus.lib
-
-
+  user32.lib gdi32.lib comctl32.lib comdlg32.lib shell32.lib ole32.lib gdiplus.lib advapi32.lib
