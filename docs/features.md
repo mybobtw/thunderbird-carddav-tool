@@ -33,4 +33,5 @@ CardDavTool_x64.exe /tray
 
 ## 建置與簽章
 - `build-msvc.bat`（x64 Native Tools Command Prompt for VS，以 `.\build-msvc.bat` 執行）：原始碼在 `src\`，輸出到 `build\`；產生 `build\version.h`（時間戳記版本）、編譯資源與主程式（MSVC、x64、/MT）。
-- `tools\sign.ps1`：Authenticode 簽章（SHA256）。正式發佈請改用正式程式碼簽章憑證，自簽憑證僅供內部測試。
+- `tools\sign.bat`：`signtool` Authenticode 簽章（SHA256）。正式發佈請改用正式程式碼簽章憑證，自簽憑證僅供內部測試。
+- 建置、簽章、文件指令均不使用 PowerShell；版本號由 `src\genver.cpp` 產生。

@@ -33,13 +33,18 @@ MSVC x64（x64 Native Tools Command Prompt for VS）：
 ```
 輸出：`build\CardDavTool_x64.exe`。版本號為建置時間 `YYYYMMDD_HHMMSS`（檔案版本數值欄為 `YYYY.MMDD.HHMM.SS`）。
 
-圖示資產已在 `Assets\`。改了 `Assets\logo.svg` 才需重新產生：
-`powershell -ExecutionPolicy Bypass -File tools\setup-assets.ps1`
+圖示資產在 `Assets\`（`app.ico`、`logo.png` 為成品，直接納入版控；改 `logo.svg` 後需自行用繪圖工具重新輸出）。
+
+本專案不使用 PowerShell。
 
 ## 簽章
-`tools\sign.ps1`：`-Pfx`、`-Thumbprint` 或 `-SelfSigned`，可加 `-TimestampUrl`。發佈版為自簽憑證（`CN=CardDAV Tool`）加 DigiCert 時間戳記；未受信任的電腦會顯示簽章不受信任，可能被防毒（例如 ApexOne）判為可疑。下載後請比對 Release 附的 SHA-256：
+需要 Windows SDK 的 `signtool`（x64 Native Tools Command Prompt for VS）與 `CurrentUser\My` 內的程式碼簽署憑證：
+```cmd
+tools\sign.bat <指紋> [時間戳記伺服器URL]
 ```
-Get-FileHash .\build\CardDavTool_x64.exe -Algorithm SHA256
+`.pfx` 檔請先匯入憑證存放區（`certutil -user -importpfx cert.pfx`）。發佈版為自簽憑證（`CN=CardDAV Tool`）加 DigiCert 時間戳記；未受信任的電腦會顯示簽章不受信任，可能被防毒（例如 ApexOne）判為可疑。下載後請比對 Release 附的 SHA-256：
+```cmd
+certutil -hashfile build\CardDavTool_x64.exe SHA256
 ```
 
 ## XML 格式
