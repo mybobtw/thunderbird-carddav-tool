@@ -4,7 +4,7 @@
 #   .\sign.ps1 -Thumbprint <指紋>               （憑證在 CurrentUser\My）
 #   .\sign.ps1 -SelfSigned                      （建立自簽憑證；需管理員把匯出的 .cer 加入信任才有效）
 param(
-  [string]$Exe = (Join-Path $PSScriptRoot '..\CardDavTool_x64.exe'),
+  [string]$Exe = (Join-Path $PSScriptRoot '..\build\CardDavTool_x64.exe'),
   [string]$Pfx, [string]$Thumbprint, [switch]$SelfSigned,
   [string]$TimestampUrl   # 可選：RFC3161 時間戳記伺服器；會連外，內網請留空
 )

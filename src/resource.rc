@@ -2,8 +2,8 @@
 #include <winver.h>
 #include "version.h"
 
-IDI_ICON1 ICON    "Assets\\app.ico"
-IDB_LOGO  RCDATA  "Assets\\logo.png"
+IDI_ICON1 ICON    "..\\Assets\\app.ico"
+IDB_LOGO  RCDATA  "..\\Assets\\logo.png"
 
 /* version info: numeric and string versions come from version.h (build timestamp) */
 VS_VERSION_INFO VERSIONINFO

@@ -32,5 +32,5 @@ CardDavTool_x64.exe /tray
 結束碼：0 成功、1 參數錯誤、2 XML 無效或無資料、3 找不到 Profile、4 Thunderbird 執行中、5 已有設定且未加 /y、6 寫入失敗。
 
 ## 建置與簽章
-- `build-msvc.bat`（x64 Native Tools Command Prompt for VS，以 `.\build-msvc.bat` 執行）：產生 `version.h`（時間戳記版本）、編譯資源與主程式（MSVC、x64、/MT）。
+- `build-msvc.bat`（x64 Native Tools Command Prompt for VS，以 `.\build-msvc.bat` 執行）：原始碼在 `src\`，輸出到 `build\`；產生 `build\version.h`（時間戳記版本）、編譯資源與主程式（MSVC、x64、/MT）。
 - `tools\sign.ps1`：Authenticode 簽章（SHA256）。正式發佈請改用正式程式碼簽章憑證，自簽憑證僅供內部測試。

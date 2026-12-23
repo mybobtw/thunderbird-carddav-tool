@@ -15,3 +15,5 @@ nomanifest.specs
 *.bak
 
 version.h
+# build output
+build/
