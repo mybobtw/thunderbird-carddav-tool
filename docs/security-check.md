@@ -1,14 +1,14 @@
-# 安全檢查與發佈資訊 20261223_124624
+# 安全檢查與發佈資訊 20261223_125048
 
 ## 發佈檔
 | 項目 | 值 |
 |---|---|
 | 檔名 | `CardDavTool_x64.exe`（375,024 bytes） |
-| 版本 | `20261223_124624`（FileVersion 數值 `2026.1223.1246.24`） |
+| 版本 | `20261223_125048`（FileVersion 數值 `2026.1223.1250.48`） |
 | 產品 / 公司 | `Thunderbird CardDAV Tool` / `CardDAV Tool` |
 | 簽章 | 自簽 `CN=CardDAV Tool`，指紋 `A31878E85F4DE8E26E3B4B0906A4F9F89DB33D47`，SHA256 |
 | 時間戳記 | DigiCert |
-| SHA-256 | `222C8375824451ADF8B8295D180273EEB4DF777A089D69F1268CC762E8DB788A` |
+| SHA-256 | `C1688573400BD91B19EA0D74E083816B64F38B21CC70ED233C273AAB989DB0D4` |
 
 ## 木馬行為檢查：未發現
 - 範圍：閱讀 `src/main.cpp` 全文、`dumpbin /dependents` 與 `/imports`、exe 內 URL 字串。

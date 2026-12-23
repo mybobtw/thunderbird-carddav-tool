@@ -11,5 +11,6 @@ int main() {
     fprintf(f, "#define APP_VERSION \"%s\"\n", v);
     fprintf(f, "#define APP_VERSION_W L\"%s\"\n", v);
     fprintf(f, "#define APP_VERSION_NUM %d,%d,%d,%d\n", t.wYear, t.wMonth * 100 + t.wDay, t.wHour * 100 + t.wMinute, t.wSecond);
+    fprintf(f, "#define APP_FILEVERSION \"%d.%d.%d.%d\"\n", t.wYear, t.wMonth * 100 + t.wDay, t.wHour * 100 + t.wMinute, t.wSecond);
     return fclose(f) ? 1 : 0;
 }

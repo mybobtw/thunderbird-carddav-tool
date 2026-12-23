@@ -35,3 +35,8 @@ CardDavTool_x64.exe /tray
 - `build-msvc.bat`（x64 Native Tools Command Prompt for VS，以 `.\build-msvc.bat` 執行）：原始碼在 `src\`，輸出到 `build\`；產生 `build\version.h`（時間戳記版本）、編譯資源與主程式（MSVC、x64、/MT）。
 - `tools\sign.bat`：`signtool` Authenticode 簽章（SHA256）。正式發佈請改用正式程式碼簽章憑證，自簽憑證僅供內部測試。
 - 建置、簽章、文件指令均不使用 PowerShell；版本號由 `src\genver.cpp` 產生。
+
+## 檔案屬性
+- 語言：繁體中文 (台灣)；檔案描述：Thunderbird 通訊錄與郵件帳號匯出匯入工具。
+- 檔案版本：`YYYY.MMDD.HHMM.SS`（去前導零）；產品版本：`YYYYMMDD_HHMMSS`。
+- 著作權：嘸用 https://github.com/mybobtw

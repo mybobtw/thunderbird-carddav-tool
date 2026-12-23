@@ -1,6 +1,7 @@
 #include "resource.h"
 #include <winver.h>
 #include "version.h"
+#pragma code_page(65001)
 
 IDI_ICON1 ICON    "..\\Assets\\app.ico"
 IDB_LOGO  RCDATA  "..\\Assets\\logo.png"
@@ -14,20 +15,20 @@ VS_VERSION_INFO VERSIONINFO
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
-    BLOCK "040904B0"
+    BLOCK "040404B0"
     BEGIN
       VALUE "CompanyName",      "CardDAV Tool\0"
-      VALUE "FileDescription",  "Thunderbird CardDAV export/import tool\0"
-      VALUE "FileVersion",      APP_VERSION "\0"
+      VALUE "FileDescription",  "Thunderbird 通訊錄與郵件帳號匯出匯入工具\0"
+      VALUE "FileVersion",      APP_FILEVERSION "\0"
       VALUE "InternalName",     "CardDavTool_x64\0"
       VALUE "OriginalFilename", "CardDavTool_x64.exe\0"
       VALUE "ProductName",      "Thunderbird CardDAV Tool\0"
       VALUE "ProductVersion",   APP_VERSION "\0"
-      VALUE "LegalCopyright",   "Internal use\0"
+      VALUE "LegalCopyright",   "嘸用 https://github.com/mybobtw\0"
     END
   END
   BLOCK "VarFileInfo"
   BEGIN
-    VALUE "Translation", 0x0409, 1200
+    VALUE "Translation", 0x0404, 1200
   END
 END
